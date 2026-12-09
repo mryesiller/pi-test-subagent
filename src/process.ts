@@ -54,3 +54,17 @@ export function stripAnsi(value: string): string {
 export function clip(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max)} …` : value;
 }
+
+/** Signal a detached child and the process group it leads. A dead pid is ignored. */
+export function killProcessTree(pid: number | undefined, signal: NodeJS.Signals): void {
+  if (pid === undefined || pid <= 0) return;
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // The process already exited.
+    }
+  }
+}

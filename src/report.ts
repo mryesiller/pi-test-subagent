@@ -30,9 +30,14 @@ export function buildReport(input: ReportInput): AgentReport {
 
   const notes: string[] = [];
   let expectationsMet = true;
+  if (files.length === 0) {
+    expectationsMet = false;
+    notes.push("no test file was created or edited");
+  }
   if (input.expectations.minTests !== undefined) {
+    if (files.length === 0) notes.push(`minTests ${input.expectations.minTests} was not reached`);
     for (const file of files) {
-      if (file.result !== "not_run" && file.total < input.expectations.minTests) {
+      if (file.total < input.expectations.minTests) {
         expectationsMet = false;
         notes.push(`${file.path}: ${file.total} tests < minTests ${input.expectations.minTests}`);
       }
@@ -48,10 +53,13 @@ export function buildReport(input: ReportInput): AgentReport {
   }
 
   const finished = finishReason(files, input);
-  const ok = finished === "clean" && expectationsMet && (!input.requireEdits || files.length > 0);
+  const succeeded = finished === "clean" || finished === "done";
+  const ok = succeeded && expectationsMet && (!input.requireEdits || files.length > 0);
 
   const diagnostics = explainDiagnostics(input.diagnostics, input.tracker.edits.size === 0, input.outcomeNote);
   const testRuns = files.reduce((sum, file) => sum + file.runs, 0);
+  const maxCallsOnFile = maxUsed;
+  const retriesAfterFirst = Math.max(0, maxCallsOnFile - 1);
   const startedAt = input.diagnostics?.startedAt ?? Date.now();
 
   const totals = files.reduce(
@@ -74,7 +82,7 @@ export function buildReport(input: ReportInput): AgentReport {
     totals,
     skippedTargets: input.skippedTargets,
     violationsBlocked: input.violations,
-    retries: { budget: input.retryBudget, maxUsed },
+    runBudget: { callsPerFile: input.retryBudget, maxCallsOnFile, retriesAfterFirst },
     expectations: {
       minTests: input.expectations.minTests,
       maxTests: input.expectations.maxTests,
@@ -85,6 +93,7 @@ export function buildReport(input: ReportInput): AgentReport {
     reliability: {
       attempts: input.diagnostics?.attempts ?? 0,
       testRuns,
+      failedAttempts: input.tracker.failedAttempts,
       timeToFirstGreenMs: input.diagnostics?.firstGreenAt !== undefined ? input.diagnostics.firstGreenAt - startedAt : null,
       durationMs: Math.max(0, Date.now() - startedAt),
       stopReason: input.diagnostics?.stopReason,
@@ -164,7 +173,7 @@ export function formatReport(report: AgentReport): string {
   if (report.files.length === 0) lines.push("files: none");
   for (const file of report.files) {
     lines.push(
-      `file ${file.path} [${file.action}] ${file.result} — passed ${file.passed}, failed ${file.failed}, skipped ${file.skipped}, runs ${file.runs}/${report.retries.budget}`,
+      `file ${file.path} [${file.action}] ${file.result} — passed ${file.passed}, failed ${file.failed}, skipped ${file.skipped}, full calls ${file.runs}/${report.runBudget.callsPerFile}`,
     );
     for (const warning of file.warnings) lines.push(`  warning: ${warning}`);
   }
@@ -191,7 +200,10 @@ export function formatReport(report: AgentReport): string {
   if (reliability) {
     const green = reliability.timeToFirstGreenMs === null ? "n/a" : `${(reliability.timeToFirstGreenMs / 1000).toFixed(1)}s`;
     lines.push(
-      `reliability: attempts ${reliability.attempts}, test runs ${reliability.testRuns}, time to first green ${green}, stop ${reliability.stopReason ?? "n/a"}, duration ${(reliability.durationMs / 1000).toFixed(1)}s`,
+      `run budget: ${report.runBudget.callsPerFile} full calls/file including the first, max on one file ${report.runBudget.maxCallsOnFile}, retries after the first ${report.runBudget.retriesAfterFirst}`,
+    );
+    lines.push(
+      `reliability: attempts ${reliability.attempts}, test runs ${reliability.testRuns}, failed attempts ${reliability.failedAttempts}, time to first green ${green}, stop ${reliability.stopReason ?? "n/a"}, duration ${(reliability.durationMs / 1000).toFixed(1)}s`,
     );
   }
   for (const note of report.diagnostics?.notes ?? []) lines.push(`cause: ${note}`);

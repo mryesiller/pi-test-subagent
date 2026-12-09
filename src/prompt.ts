@@ -9,7 +9,7 @@ export function buildAppend(config: ResolvedConfig): string {
     config.runner ? `- Runner prefix: ${config.runner}` : "- Runner: the framework binary in this repo (or npx is not used; install it if run_tests says it is missing).",
     `- Test file naming pattern: ${config.naming.pattern} (tokens {dir} {name} {ext}).`,
     `- Source roots: ${config.sourceRoots.join(", ") || "."}.`,
-    `- Retry budget: ${config.retryBudget} full run_tests calls per file.`,
+    `- Run cap: ${config.retryBudget} full run_tests calls per file, including the first. Further full calls are refused and not counted. A call after every file is already green tells you to finish; it does not run the suite again.`,
     `- Allowed writes match test globs only. requireTestLikeName=${config.requireTestLikeName}.`,
   ];
   if (config.expectations.minTests !== undefined || config.expectations.maxTests !== undefined) {
@@ -23,6 +23,7 @@ export function buildAppend(config: ResolvedConfig): string {
   lines.push(`- After the first write, call run_tests before more than ${config.maxStepsWithoutRun} further reads or edits. The extension blocks the extra calls.`);
   lines.push("- Run tests only with run_tests. A filtered run does not verify the file.");
   lines.push("- If the source looks buggy or quirky, do not encode the bug as the expected value. Skip that case (it.skip, test.skip, or pytest.mark.skip) and add a BUG? comment so a human can review it.");
+  lines.push("- Cover every entry of an enum, lookup table, switch, or named variant with at least one assertion. Example: a gate type must assert AND, OR, XOR, XNOR, NAND, and NOR, not only one of them.");
   if (config.appendSystem.trim()) {
     lines.push("", config.appendSystem.trim());
   }
