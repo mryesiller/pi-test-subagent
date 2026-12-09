@@ -28,7 +28,7 @@ pi-test-subagent --print --json src/palindrome.ts
 
 `--print` / `-p` runs once and prints the report. Without it, a terminal session is interactive. Non-interactive stdout (including MCP) always uses print mode.
 
-Useful flags: `--root`, `--model provider/id`, `--framework vitest|jest|node:test|pytest|auto`, `--runner "pnpm exec vitest"`, `--config file.json`, `--retry-budget`, `--min-tests`, `--timeout-ms`, `--dry-run`.
+Useful flags: `--root`, `--model provider/id`, `--framework vitest|jest|node:test|pytest|auto`, `--runner "pnpm exec vitest"`, `--config file.json`, `--retry-budget`, `--min-tests`, `--max-tests`, `--cleanup mark|delete|leave`, `--timeout-ms`, `--idle-timeout-ms`, `--dry-run`.
 
 ## MCP
 
@@ -92,24 +92,28 @@ export ANTHROPIC_API_KEY=...
 pi-test-subagent --model anthropic/claude-sonnet-4-5 src/palindrome.ts
 ```
 
-A local OpenAI-compatible server (Unsloth, LM Studio, llama.cpp, vLLM) is a `model` block with `baseUrl`. The key is an env var, a `$ENV` reference, or a short dummy such as `"local"` when the server does not check it:
+A local OpenAI-compatible server (Unsloth, LM Studio, llama.cpp, vLLM) is a `model` block with `baseUrl`. The server is often another machine on the LAN, not localhost. The key is an env var, a `$ENV` reference, or a short dummy such as `"local"` when the server does not check it. When `maxTokens` is omitted, a configured model gets an output limit of 32768:
 
 ```json
 {
   "model": {
     "provider": "local",
     "id": "unsloth/Qwen4-35B-A3B-GGUF",
-    "baseUrl": "http://127.0.0.1:8888/v1",
+    "baseUrl": "http://LAN_HOST:8888/v1",
     "api": "openai-completions",
     "apiKeyEnv": "LOCAL_LLM_API_KEY",
+    "contextWindow": 131072,
+    "maxTokens": 32768,
     "compat": { "supportsDeveloperRole": false, "supportsReasoningEffort": false }
   }
 }
 ```
 
+Replace `LAN_HOST` before running. One such server is `http://192.168.1.195:8888/v1` with model id `unsloth/Qwen4-35B-A3B-GGUF`.
+
 `PI_TEST_SUBAGENT_MODEL=provider/id` and `PI_TEST_SUBAGENT_BASE_URL` override the profile. A raw key in JSON is rejected if it looks like a real secret.
 
-See `examples/devtools-local-model/` for the planned Next.js profile (Vitest, tests beside `lib/*.ts`, small local Qwen).
+See `examples/devtools-local-model/` for the Next.js profile (Vitest, tests beside `lib/*.ts`, the same local Qwen). `baseUrl` there is the `LAN_HOST` placeholder.
 
 ## Project profile
 
@@ -131,16 +135,29 @@ writes `<repo>/.pi-test-subagent/config.json` and `APPEND_SYSTEM.md`. You can al
 
 What a profile can change: framework and `runner`, test-file pattern (`{dir}`, `{name}`, `{ext}`), `sourceRoots`, `allowedWriteGlobs`, `extraDenyGlobs`, `expectations.minTests` / `maxTests`, `retryBudget`, `thinking`, and the model. It cannot turn off the hard deny list (git, lockfiles, `package.json`, env files, secrets, framework config, `node_modules`, `.pi-test-subagent/` itself).
 
+Run control:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `runTimeoutMs` | 600000 | Wall-clock limit for one agent run. `--timeout-ms` overrides it. |
+| `idleTimeoutMs` | `max(180000, testTimeoutMs + 60000)` | In print/MCP mode, kill the run after this long with no tokens and no tool activity. `0` disables it. Should be longer than `testTimeoutMs`. |
+| `maxStepsWithoutRun` | 6 | After the first test write, further reads and edits are blocked until `run_tests`. |
+| `cleanupUnverified` | `mark` | Files never verified by a later full `run_tests`. `mark` inserts an `UNVERIFIED` banner (default). `delete` removes files this run created and marks files that already existed. `leave` only lists them in the report. |
+| `model.maxTokens` | 32768 when a model is set | Output token limit written into pi's `models.json` for a custom endpoint. |
+
+`maxTests` is a hard failure: a green file with more executed tests than the limit is not ok, and the agent is told to delete cases before it can finish. Write a short skeleton, call `run_tests`, then append with `edit`, so one response does not have to hold the whole file.
+
 Framework detection looks at dependencies and config files: Vitest, then Jest, then pytest, then `node --test` / a `package.json`. Override with `framework`.
 
 ## Rules
 
 - Only test files can be created or edited. The default allow-list is `*.test.*`, `*.spec.*`, `test_*.py`, and `*_test.py`, and the basename must look like a test unless `requireTestLikeName` is false. `write` will not overwrite an existing test; use `edit`.
 - Shell tools are not enabled. `bash` / `powershell` calls are blocked, including `node --check` as a fake success.
-- The run cannot finish until every file it changed has a later full `run_tests` that printed `RESULT: PASS`, or the retry budget / nudge cap is exhausted. A name filter does not count. The report then says which files failed and why.
+- The run cannot finish until every file it changed has a later full `run_tests` that printed `RESULT: PASS`, or the retry budget / nudge cap is exhausted. A name filter does not count. After the first write, more than `maxStepsWithoutRun` reads or edits are blocked until that run.
+- A runner that exits non-zero is a failure even when every assertion passed (unhandled rejection, leftover timer, "Errors 1 error").
 - `.only`, snapshots, `expect(fn(x)).toBe(fn(x))`, and tests with no assertion fail the run even if the runner is green.
-- Expected values are supposed to come from a spec, a hand calculation, or a known vector. The process can block the tautology above; it cannot prove every literal was derived independently.
-- The machine-readable report (also printed with `--json`) lists files, counts, skipped targets, blocked violations, and whether the test-count expectation was met.
+- Expected values are supposed to come from a spec, a hand calculation, or a known vector, including invalid inputs and boundaries. If the source looks buggy, skip that case with a `BUG?` comment instead of encoding the bug as the expected value. The process can block the tautology above; it cannot prove every literal was derived independently.
+- The machine-readable report (also printed with `--json`) lists files (`created` or `edited`), counts, skipped targets, blocked violations, whether the test-count expectation was met, and reliability (attempts, test runs, time to first green, stop reason). A killed or report-less process still writes `finished: "timeout"` and names unverified files. A run that writes nothing includes the cause, such as `stopReason: length` when the output token limit truncated the response.
 
 ## Türkçe hızlı başlangıç
 
@@ -151,7 +168,7 @@ pi-test-subagent init
 pi-test-subagent src/modul.ts
 ```
 
-Ajan yalnızca test dosyası yazar, testi gerçekten çalıştırır ve yeşil olmayan koşuyu bitmiş saymaz. Model için `--model anthropic/...` veya profildeki `model.baseUrl` (yerel OpenAI uyumlu sunucu) kullanılır. Anahtarları dosyaya yazmayın; `apiKeyEnv` kullanın. Proje ayarı `.pi-test-subagent/config.json` içindedir ve komut satırı bayrakları onu ezer.
+Ajan yalnızca test dosyası yazar, testi gerçekten çalıştırır ve yeşil olmayan koşuyu bitmiş saymaz. `maxTests` aşılırsa sonuç başarısızdır. Dosyayı tek cevapta yazmak yerine kısa bir iskelet yazın, `run_tests` çağırın, sonra `edit` ile ekleyin. Model için `--model anthropic/...` veya profildeki `model.baseUrl` kullanılır; yerel sunucu çoğu zaman başka bir LAN makinesindedir (`http://LAN_HOST:8888/v1`). `maxTokens` varsayılanı 32768'dir. Anahtarları dosyaya yazmayın; `apiKeyEnv` kullanın. Zaman aşımı `finished: "timeout"` raporu yazar. `cleanupUnverified` (`mark` varsayılan, `delete`, `leave`) doğrulanmamış test dosyalarına ne olacağını seçer. Proje ayarı `.pi-test-subagent/config.json` içindedir ve komut satırı bayrakları onu ezer.
 
 ## Development
 
@@ -168,5 +185,6 @@ npm run typecheck
 - Pinned to pi 1.1.0. Newer pi releases may change the extension API.
 - Independent expected values are prompted and partially linted, not proved.
 - Coverage percentages are not collected. Expectations are test counts.
-- The devtools local-model profile is an example. It has not been run against a live Qwen 35B-A3B endpoint.
+- The devtools local-model profile is an example. CI does not call a live Qwen endpoint. Point `baseUrl` at the LAN host (the trial used `http://192.168.1.195:8888/v1`) before a real run.
+- `cleanupUnverified: "delete"` removes only files this run created. An existing test file that was edited and never re-run is marked, not deleted.
 - Custom `runner` commands are executed by this process, not by the model. Review them; they come from your profile.

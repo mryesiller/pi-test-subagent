@@ -55,6 +55,14 @@ export interface Profile {
   settleNudges?: number;
   expectations?: Expectations;
   testTimeoutMs?: number;
+  /** Wall-clock limit for one agent run. CLI `--timeout-ms` overrides it. */
+  runTimeoutMs?: number;
+  /** Print-mode limit with no stdout and no tool activity. `0` disables it. */
+  idleTimeoutMs?: number;
+  /** Tool calls allowed after a test write before `run_tests` is required again. */
+  maxStepsWithoutRun?: number;
+  /** What to do with test files that never passed `run_tests`. */
+  cleanupUnverified?: CleanupMode;
   model?: Partial<ModelProfile>;
   thinking?: ThinkingLevel;
 }
@@ -73,6 +81,10 @@ export interface ResolvedConfig {
   settleNudges: number;
   expectations: Expectations;
   testTimeoutMs: number;
+  runTimeoutMs: number;
+  idleTimeoutMs: number;
+  maxStepsWithoutRun: number;
+  cleanupUnverified: CleanupMode;
   model?: ResolvedModel;
   thinking: ThinkingLevel;
   /** When true, the agent must create or edit a test file before it can finish. */
@@ -108,7 +120,32 @@ export interface SkippedTarget {
   reason: string;
 }
 
-export type FinishedReason = "clean" | "failures" | "budget_exhausted" | "unverified" | "no_edits";
+export type CleanupMode = "mark" | "delete" | "leave";
+
+export type FinishedReason = "clean" | "failures" | "budget_exhausted" | "unverified" | "no_edits" | "timeout";
+
+/** Model and tool facts collected during the run. `notes` is filled in when the report is built. */
+export interface Diagnostics {
+  attempts: number;
+  startedAt: number;
+  firstGreenAt?: number;
+  stopReason?: string;
+  rawStopReason?: string;
+  errorMessage?: string;
+  lastToolError?: string;
+  notes: string[];
+}
+
+export interface Reliability {
+  /** Assistant responses, including ones that only called tools. */
+  attempts: number;
+  /** Full `run_tests` calls (a name filter does not count). */
+  testRuns: number;
+  /** Milliseconds from start until the first full green run, or null. */
+  timeToFirstGreenMs: number | null;
+  durationMs: number;
+  stopReason?: string;
+}
 
 export interface FileReport {
   path: string;
@@ -133,6 +170,10 @@ export interface AgentReport {
   violationsBlocked: Violation[];
   retries: { budget: number; maxUsed: number };
   expectations: { minTests?: number; maxTests?: number; met: boolean; notes: string[] };
+  diagnostics: Diagnostics;
+  reliability: Reliability;
+  /** Present after the launcher applies the unverified-file policy. */
+  cleanup?: { mode: CleanupMode; marked: string[]; deleted: string[] };
 }
 
 export interface RunSummary {

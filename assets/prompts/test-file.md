@@ -5,7 +5,7 @@ argument-hint: "<path>"
 Write unit tests for "$1".
 1. find_testable target="$1".
 2. Read the file completely.
-3. Test exported behavior. Cover a normal case, an empty or boundary case, and an invalid or error case.
-4. Create the test file next to the source using the naming rule in your instructions, or edit the existing test file.
-5. run_tests until RESULT: PASS. Source looks buggy -> skip that case with `BUG?: expected X, got Y`.
+3. Test exported behavior. Always include an empty or invalid input and a boundary (month 13, 0, min, max). Derive expected values; do not copy them from the implementation.
+4. write a short skeleton, run_tests, then edit to append cases. Do not put the whole file in one response.
+5. run_tests until RESULT: PASS. If the source looks buggy, skip that case (`it.skip` / `test.skip`) with `BUG?: expected X, got Y`. Do not encode the bug as the expected value.
 6. Reply with the short summary.

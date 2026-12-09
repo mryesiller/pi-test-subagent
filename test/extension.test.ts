@@ -20,6 +20,10 @@ function config(root: string): ResolvedConfig {
     settleNudges: 2,
     expectations: {},
     testTimeoutMs: 20_000,
+    runTimeoutMs: 60_000,
+    idleTimeoutMs: 0,
+    maxStepsWithoutRun: 6,
+    cleanupUnverified: "mark",
     thinking: "off",
     requireEdits: true,
     appendSystem: "",
@@ -75,4 +79,63 @@ test("extension blocks source writes, records them, and refuses to settle", asyn
   assert.equal(report.ok, true);
   assert.equal(report.violationsBlocked.length, 2);
   assert.equal(report.files[0].result, "pass");
+  assert.equal(report.files[0].action, "created");
+});
+
+test("a later edit keeps a new file marked created, and an existing file is edited", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ext-"));
+  const file = path.join(root, "resolved.json");
+  fs.writeFileSync(file, JSON.stringify(config(root)));
+  const reportFile = path.join(root, "report.json");
+  process.env.PI_TEST_SUBAGENT_CONFIG = file;
+  process.env.PI_TEST_SUBAGENT_REPORT = reportFile;
+  const handlers = new Map<string, (...args: any[]) => any>();
+  extension({
+    registerTool() {},
+    on(event: string, handler: (...args: any[]) => any) {
+      handlers.set(event, handler);
+    },
+  } as any);
+  const ctx = { cwd: root, hasUI: false, ui: { notify() {}, setStatus() {} } };
+  const call = handlers.get("tool_call")!;
+  const result = handlers.get("tool_result")!;
+  await call({ toolName: "write", input: { path: "new.test.mjs", content: "x" } }, ctx);
+  await result({ toolName: "write", isError: false, input: { path: "new.test.mjs" }, content: [] }, ctx);
+  await call({ toolName: "edit", input: { path: "new.test.mjs" } }, ctx);
+  await result({ toolName: "edit", isError: false, input: { path: "new.test.mjs" }, content: [] }, ctx);
+  fs.writeFileSync(path.join(root, "old.test.mjs"), "test('a', () => {});\n");
+  await call({ toolName: "edit", input: { path: "old.test.mjs" } }, ctx);
+  await result({ toolName: "edit", isError: false, input: { path: "old.test.mjs" }, content: [] }, ctx);
+  await handlers.get("agent_settled")?.();
+  const report = JSON.parse(fs.readFileSync(reportFile, "utf8"));
+  const byPath = new Map(report.files.map((row: { path: string; action: string }) => [row.path, row.action]));
+  assert.equal(byPath.get("new.test.mjs"), "created");
+  assert.equal(byPath.get("old.test.mjs"), "edited");
+});
+
+test("exploration is blocked until run_tests after the first write", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ext-"));
+  const file = path.join(root, "resolved.json");
+  fs.writeFileSync(file, JSON.stringify({ ...config(root), maxStepsWithoutRun: 1 }));
+  process.env.PI_TEST_SUBAGENT_CONFIG = file;
+  const handlers = new Map<string, (...args: any[]) => any>();
+  extension({
+    registerTool() {},
+    on(event: string, handler: (...args: any[]) => any) {
+      handlers.set(event, handler);
+    },
+  } as any);
+  const ctx = { cwd: root, hasUI: false, ui: { notify() {}, setStatus() {} } };
+  const call = handlers.get("tool_call")!;
+  const result = handlers.get("tool_result")!;
+  fs.writeFileSync(path.join(root, "src.ts"), "export const n = 1;\n");
+  assert.equal(await call({ toolName: "read", input: { path: "src.ts" } }, ctx), undefined);
+  await call({ toolName: "write", input: { path: "src.test.mjs", content: "x" } }, ctx);
+  await result({ toolName: "write", isError: false, input: { path: "src.test.mjs" }, content: [] }, ctx);
+  assert.equal(await call({ toolName: "read", input: { path: "src.ts" } }, ctx), undefined);
+  const blocked = await call({ toolName: "read", input: { path: "src.ts" } }, ctx);
+  assert.equal(blocked.block, true);
+  assert.match(blocked.reason, /run_tests/);
+  await result({ toolName: "run_tests", isError: false, input: { file: "src.test.mjs" }, content: [] }, ctx);
+  assert.equal(await call({ toolName: "edit", input: { path: "src.test.mjs" } }, ctx), undefined);
 });

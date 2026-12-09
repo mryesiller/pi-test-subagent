@@ -86,6 +86,23 @@ test("cli --model drops an inherited local baseUrl", () => {
   });
 });
 
+test("a configured model defaults to a 32768 output limit", () => {
+  withoutEnv(() => {
+    const root = tempProject();
+    const config = loadConfig({
+      projectRoot: root,
+      includeUser: false,
+      cli: { model: { provider: "local", id: "qwen", baseUrl: "http://127.0.0.1:9/v1", apiKey: "local" } },
+    });
+    assert.equal(config.model?.maxTokens, 32768);
+    assert.equal(config.maxStepsWithoutRun, 6);
+    assert.equal(config.cleanupUnverified, "mark");
+    assert.equal(config.runTimeoutMs, 600_000);
+    assert.equal(config.idleTimeoutMs, 180_000);
+    assert.throws(() => validateProfile({ cleanupUnverified: "wipe" }), ConfigError);
+  });
+});
+
 test("detects vitest, jest, and pytest", () => {
   const root = tempProject();
   fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ devDependencies: { vitest: "3.0.0" } }));

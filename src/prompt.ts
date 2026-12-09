@@ -14,10 +14,15 @@ export function buildAppend(config: ResolvedConfig): string {
   ];
   if (config.expectations.minTests !== undefined || config.expectations.maxTests !== undefined) {
     lines.push(
-      `- Test count: at least ${config.expectations.minTests ?? "n/a"}, at most ${config.expectations.maxTests ?? "n/a"} executed tests per file you touch.`,
+      `- Test count is a hard limit: at least ${config.expectations.minTests ?? "n/a"} and at most ${config.expectations.maxTests ?? "n/a"} executed tests per file. Going over maxTests fails the run even when every assertion passes. Delete cases until you are inside the limit.`,
     );
   }
+  if (config.model?.maxTokens) {
+    lines.push(`- Output limit: ${config.model.maxTokens} tokens. Write a short skeleton first, then append cases with edit. A response that hits the limit is truncated and does not count as a written file.`);
+  }
+  lines.push(`- After the first write, call run_tests before more than ${config.maxStepsWithoutRun} further reads or edits. The extension blocks the extra calls.`);
   lines.push("- Run tests only with run_tests. A filtered run does not verify the file.");
+  lines.push("- If the source looks buggy or quirky, do not encode the bug as the expected value. Skip that case (it.skip, test.skip, or pytest.mark.skip) and add a BUG? comment so a human can review it.");
   if (config.appendSystem.trim()) {
     lines.push("", config.appendSystem.trim());
   }
@@ -28,7 +33,7 @@ export function buildUserPrompt(kind: TaskKind, arg: string): string {
   const target = arg.trim();
   switch (kind) {
     case "test":
-      return `Write unit tests for ${target}. Use find_testable, read the source, write or edit only the test file, then run_tests until RESULT: PASS.`;
+      return `Write unit tests for ${target}. Use find_testable, read the source once, write a short test skeleton, run_tests, then append cases with edit until RESULT: PASS. Include invalid inputs and boundaries. Do not copy expected strings from the implementation.`;
     case "fix":
       return `Fix the failing tests in ${target}. run_tests first. Change tests only. Source bugs get a skip and a BUG? comment. Finish on RESULT: PASS.`;
     case "gaps":

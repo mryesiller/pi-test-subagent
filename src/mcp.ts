@@ -55,7 +55,7 @@ export async function runWriteUnitTests(args: WriteUnitTestsInput): Promise<stri
   const config = loadConfig({ projectRoot, cli, cliReplacesModel: Boolean(args.model) });
   config.requireEdits = true;
   const kind = args.mode ?? "test";
-  const result = await launch(config, { kind, arg: args.target, print: true, timeoutMs: 10 * 60_000 });
+  const result = await launch(config, { kind, arg: args.target, print: true, timeoutMs: config.runTimeoutMs, idleTimeoutMs: config.idleTimeoutMs });
   const body = result.report ? `${result.human}\n\n${JSON.stringify(result.report, null, 2)}` : result.human;
   if (result.modelText) return `${body}\n\nmodel:\n${result.modelText}`;
   return body;

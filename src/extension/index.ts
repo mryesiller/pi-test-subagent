@@ -18,8 +18,9 @@ import { runTestFile } from "../adapters.js";
 import { describeTarget, listUntested } from "../discover.js";
 import { checkRead, checkWrite, policyFromConfig, relToCwd, staysInside } from "../guard.js";
 import { buildReport } from "../report.js";
+import { emptyDiagnostics, writeSession, type FileDetail, type SessionState } from "../session.js";
 import { newTracker, recordEdit, recordRun, resetTracker, settleDecision } from "../settle.js";
-import type { ResolvedConfig, SkippedTarget, Violation } from "../types.js";
+import type { Diagnostics, ResolvedConfig, SkippedTarget, Violation } from "../types.js";
 
 function loadRuntimeConfig(): ResolvedConfig {
   const file = process.env.PI_TEST_SUBAGENT_CONFIG;
@@ -41,6 +42,10 @@ function fallbackConfig(): ResolvedConfig {
     settleNudges: 3,
     expectations: {},
     testTimeoutMs: 120_000,
+    runTimeoutMs: 600_000,
+    idleTimeoutMs: 180_000,
+    maxStepsWithoutRun: 6,
+    cleanupUnverified: "mark",
     thinking: "off",
     requireEdits: false,
     appendSystem: "",
@@ -62,9 +67,33 @@ export default function piTestSubagent(pi: ExtensionAPI) {
   const policy = policyFromConfig(config);
   const tracker = newTracker();
   const actions = new Map<string, "created" | "edited">();
-  const details = new Map<string, { warnings: string[]; passedCount: number; skipped: number; error?: boolean }>();
+  const details = new Map<string, FileDetail>();
   const violations: Violation[] = [];
   const skippedTargets: SkippedTarget[] = [];
+  const diagnostics: Diagnostics = emptyDiagnostics();
+  const existedBefore = new Map<string, boolean>();
+  let stepsSinceRun = 0;
+  let wroteTest = false;
+  const stateFile = process.env.PI_TEST_SUBAGENT_STATE;
+
+  const persist = () => {
+    if (!stateFile) return;
+    const state: SessionState = {
+      version: 1,
+      edits: [...tracker.edits],
+      runs: [...tracker.runs],
+      actions: [...actions],
+      details: [...details],
+      violations: [...violations],
+      skippedTargets: [...skippedTargets],
+      diagnostics,
+    };
+    try {
+      writeSession(stateFile, state);
+    } catch {
+      // A killed process may race the write. The next call retries.
+    }
+  };
 
   const runTests = defineTool({
     name: "run_tests",
@@ -102,6 +131,9 @@ export default function piTestSubagent(pi: ExtensionAPI) {
           skipped: summary.skipped,
           error: summary.text.includes("RESULT: ERROR"),
         });
+        stepsSinceRun = 0;
+        if (summary.passed && diagnostics.firstGreenAt === undefined) diagnostics.firstGreenAt = Date.now();
+        persist();
       }
       if (ctx.hasUI) ctx.ui.setStatus("pi-test-subagent", `${summary.passed ? "pass" : "fail"} ${rel}`);
       return {
@@ -157,6 +189,16 @@ export default function piTestSubagent(pi: ExtensionAPI) {
       details.clear();
       violations.length = 0;
       skippedTargets.length = 0;
+      stepsSinceRun = 0;
+      wroteTest = false;
+      existedBefore.clear();
+      diagnostics.attempts = 0;
+      diagnostics.firstGreenAt = undefined;
+      diagnostics.stopReason = undefined;
+      diagnostics.rawStopReason = undefined;
+      diagnostics.errorMessage = undefined;
+      diagnostics.lastToolError = undefined;
+      diagnostics.startedAt = Date.now();
     }
     return { action: "continue" as const };
   });
@@ -176,6 +218,8 @@ export default function piTestSubagent(pi: ExtensionAPI) {
       }
       const abs = path.resolve(ctx.cwd, String(raw));
       const exists = fs.existsSync(abs);
+      const rel = relToCwd(ctx.cwd, raw);
+      if (rel) existedBefore.set(rel, exists);
       const decision = checkWrite(ctx.cwd, event.toolName, raw, exists, policy);
       if (!decision.ok) {
         violations.push({ tool: event.toolName, path: String(raw), reason: decision.reason ?? "blocked" });
@@ -190,17 +234,44 @@ export default function piTestSubagent(pi: ExtensionAPI) {
         return { block: true, reason: decision.reason };
       }
     }
+    if (wroteTest && EXPLORATION.has(event.toolName)) {
+      if (stepsSinceRun >= config.maxStepsWithoutRun) {
+        const pending = [...tracker.edits.keys()].filter((file) => {
+          const run = tracker.runs.get(file);
+          const editSeq = tracker.edits.get(file) ?? 0;
+          return !run || run.seq < editSeq;
+        });
+        const target = pending[0] ?? "the test file";
+        const reason =
+          `BLOCKED: call run_tests on ${target} before more reading or rewriting. ` +
+          `Write a short skeleton, run_tests, then append with edit. ` +
+          `(${stepsSinceRun} steps since the last full run_tests, limit ${config.maxStepsWithoutRun})`;
+        violations.push({ tool: event.toolName, path: pathOf(event.input), reason });
+        persist();
+        return { block: true, reason };
+      }
+      stepsSinceRun += 1;
+    }
+    persist();
     return undefined;
   });
 
   pi.on("tool_result", async (event, ctx) => {
+    if (event.isError) {
+      const content = Array.isArray(event.content) ? event.content : [];
+      const text = content.map((part) => (part.type === "text" ? part.text : "")).join("\n").slice(0, 600);
+      diagnostics.lastToolError = `${event.toolName}: ${text || "tool failed"}`;
+    }
     if ((event.toolName === "write" || event.toolName === "edit") && !event.isError) {
       const rel = relToCwd(ctx.cwd, pathOf(event.input));
       if (rel) {
         recordEdit(tracker, rel);
-        actions.set(rel, event.toolName === "write" ? "created" : "edited");
+        if (!actions.has(rel)) actions.set(rel, existedBefore.get(rel) ? "edited" : "created");
+        wroteTest = true;
       }
     }
+    if (event.toolName === "run_tests" && !event.input?.only) stepsSinceRun = 0;
+    persist();
     return undefined;
   });
 
@@ -210,6 +281,7 @@ export default function piTestSubagent(pi: ExtensionAPI) {
       maxNudges: config.settleNudges,
       retryBudget: config.retryBudget,
       minTests: config.expectations.minTests,
+      maxTests: config.expectations.maxTests,
       requireEdits: config.requireEdits,
     });
     if (decision.action === "nudge") {
@@ -222,7 +294,18 @@ export default function piTestSubagent(pi: ExtensionAPI) {
     return undefined;
   });
 
+  pi.on("message_end", async (event) => {
+    const message = event.message as { role?: string; stopReason?: string; rawStopReason?: string; errorMessage?: string };
+    if (message.role !== "assistant") return;
+    diagnostics.attempts += 1;
+    if (message.stopReason) diagnostics.stopReason = message.stopReason;
+    if (message.rawStopReason) diagnostics.rawStopReason = message.rawStopReason;
+    if (message.errorMessage) diagnostics.errorMessage = message.errorMessage;
+    persist();
+  });
+
   pi.on("agent_settled", async () => {
+    persist();
     writeReport(
       config,
       buildReport({
@@ -235,10 +318,13 @@ export default function piTestSubagent(pi: ExtensionAPI) {
         retryBudget: config.retryBudget,
         expectations: config.expectations,
         requireEdits: config.requireEdits,
+        diagnostics,
       }),
     );
   });
 }
+
+const EXPLORATION = new Set(["read", "grep", "find", "ls", "write", "edit"]);
 
 function pathOf(input: unknown): string {
   if (input && typeof input === "object" && "path" in input) return String((input as { path?: unknown }).path ?? "");

@@ -3,16 +3,23 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { applyUnverifiedCleanup } from "./cleanup.js";
+import { DEFAULT_MAX_TOKENS } from "./config.js";
 import { buildAppend, buildUserPrompt, type TaskKind } from "./prompt.js";
-import { formatReport } from "./report.js";
+import { buildReport, formatReport } from "./report.js";
+import { emptyDiagnostics, readSession, trackerFromSession, type SessionState } from "./session.js";
+import { newTracker } from "./settle.js";
+import { clip } from "./process.js";
 import type { AgentReport, ResolvedConfig, ResolvedModel } from "./types.js";
 
 export interface LaunchRequest {
   kind: TaskKind;
   arg: string;
   print: boolean;
-  /** Whole-process timeout. */
+  /** Whole-process timeout. Overrides `config.runTimeoutMs` when set by the CLI. */
   timeoutMs: number;
+  /** Overrides `config.idleTimeoutMs`. `0` disables the idle limit. */
+  idleTimeoutMs?: number;
   dryRun?: boolean;
 }
 
@@ -95,6 +102,7 @@ export async function launch(config: ResolvedConfig, request: LaunchRequest): Pr
   const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-test-subagent-"));
   const agentDir = path.join(runtimeDir, "agent");
   const reportFile = path.join(runtimeDir, "report.json");
+  const stateFile = path.join(runtimeDir, "state.json");
   fs.mkdirSync(agentDir, { recursive: true });
   fs.writeFileSync(path.join(runtimeDir, "APPEND_SYSTEM.md"), buildAppend(config));
   fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify(agentSettings(), null, 2));
@@ -117,13 +125,66 @@ export async function launch(config: ResolvedConfig, request: LaunchRequest): Pr
     PI_TELEMETRY: "0",
     PI_TEST_SUBAGENT_CONFIG: configFile,
     PI_TEST_SUBAGENT_REPORT: reportFile,
+    PI_TEST_SUBAGENT_STATE: stateFile,
   };
 
-  const result = await runPi(argv, config.projectRoot, env, request.print, request.timeoutMs);
-  const report = fs.existsSync(reportFile) ? (JSON.parse(fs.readFileSync(reportFile, "utf8")) as AgentReport) : null;
-  const human = report ? formatReport(report) : result.stderr.trim() || "pi exited without a report.";
+  const idleTimeoutMs = request.idleTimeoutMs ?? config.idleTimeoutMs;
+  const result = await runPi(argv, config.projectRoot, env, request.print, request.timeoutMs, idleTimeoutMs, stateFile);
+  const written = readReport(reportFile);
+  const state = readSession(stateFile);
+  let report = finalizeReport(config, written, state, result, request.timeoutMs, idleTimeoutMs);
+  report = applyUnverifiedCleanup(config.projectRoot, report, config.cleanupUnverified);
+  const human = formatReport(report);
   if (process.env.PI_TEST_SUBAGENT_KEEP !== "1") fs.rmSync(runtimeDir, { recursive: true, force: true });
-  return { exitCode: report?.ok ? 0 : result.code ?? 1, report, human, modelText: result.stdout.trim(), argv };
+  return { exitCode: report.ok ? 0 : result.code ?? 1, report, human, modelText: result.stdout.trim(), argv };
+}
+
+export function finalizeReport(
+  config: ResolvedConfig,
+  written: AgentReport | null,
+  state: SessionState | null,
+  result: { timedOut: boolean; idle: boolean; stderr: string },
+  timeoutMs: number,
+  idleTimeoutMs: number,
+): AgentReport {
+  if (!result.timedOut && written) return written;
+  const note = result.timedOut
+    ? result.idle
+      ? `No progress for ${Math.round(idleTimeoutMs / 1000)}s (no tokens and no tool activity).`
+      : `Wall-clock limit of ${Math.round(timeoutMs / 1000)}s was reached.`
+    : `pi exited without a report. ${clip(result.stderr.trim(), 500)}`.trim();
+  const session = state ?? {
+    version: 1 as const,
+    edits: [],
+    runs: [],
+    actions: [],
+    details: [],
+    violations: [],
+    skippedTargets: [],
+    diagnostics: emptyDiagnostics(),
+  };
+  return buildReport({
+    framework: config.framework,
+    tracker: state ? trackerFromSession(session) : newTracker(),
+    actions: new Map(session.actions),
+    details: new Map(session.details),
+    violations: session.violations,
+    skippedTargets: session.skippedTargets,
+    retryBudget: config.retryBudget,
+    expectations: config.expectations,
+    requireEdits: config.requireEdits,
+    diagnostics: session.diagnostics,
+    finishedOverride: "timeout",
+    outcomeNote: note,
+  });
+}
+
+function readReport(file: string): AgentReport | null {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8")) as AgentReport;
+  } catch {
+    return null;
+  }
 }
 
 function agentSettings(): Record<string, unknown> {
@@ -152,7 +213,7 @@ export function modelsJson(model?: ResolvedModel): { providers: Record<string, u
       name: model.name ?? model.id,
       reasoning: model.reasoning ?? false,
       contextWindow: model.contextWindow ?? 32768,
-      maxTokens: model.maxTokens ?? 4096,
+      maxTokens: model.maxTokens ?? DEFAULT_MAX_TOKENS,
     },
   ];
   return { providers: { [model.provider]: entry } };
@@ -167,7 +228,15 @@ function expandEnv(value: string): string {
   });
 }
 
-function runPi(argv: string[], cwd: string, env: NodeJS.ProcessEnv, capture: boolean, timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function runPi(
+  argv: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  capture: boolean,
+  timeoutMs: number,
+  idleTimeoutMs: number,
+  stateFile: string,
+): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; idle: boolean }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, argv, {
       cwd,
@@ -176,24 +245,56 @@ function runPi(argv: string[], cwd: string, env: NodeJS.ProcessEnv, capture: boo
     });
     let stdout = "";
     let stderr = "";
+    let lastProgress = Date.now();
+    let timedOut = false;
+    let idle = false;
+    let settled = false;
+    const mark = () => {
+      lastProgress = Date.now();
+    };
+    const stop = (kind: "wall" | "idle") => {
+      if (settled || timedOut) return;
+      timedOut = true;
+      idle = kind === "idle";
+      child.kill("SIGTERM");
+      setTimeout(() => child.kill("SIGKILL"), 1500);
+    };
     if (capture && child.stdout && child.stderr) {
       child.stdout.on("data", (chunk) => {
         stdout += chunk;
+        mark();
       });
       child.stderr.on("data", (chunk) => {
         stderr += chunk;
       });
     }
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-    }, timeoutMs);
-    child.on("error", (error) => {
+    const idleTimer =
+      capture && idleTimeoutMs > 0
+        ? setInterval(() => {
+            try {
+              const stamp = fs.statSync(stateFile).mtimeMs;
+              if (stamp > lastProgress) lastProgress = stamp;
+            } catch {
+              // The extension has not written state yet.
+            }
+            if (Date.now() - lastProgress >= idleTimeoutMs) stop("idle");
+          }, 1000)
+        : undefined;
+    const timer = setTimeout(() => stop("wall"), timeoutMs);
+    const finish = (code: number | null) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      if (idleTimer) clearInterval(idleTimer);
+      resolve({ code, stdout, stderr, timedOut, idle });
+    };
+    child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (idleTimer) clearInterval(idleTimer);
       reject(error);
     });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr });
-    });
+    child.on("close", (code) => finish(code));
   });
 }

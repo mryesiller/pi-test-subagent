@@ -77,6 +77,54 @@ test("report is ok only when every edited file passed", () => {
   assert.match(formatReport(report), /rule violations blocked: 1/);
 });
 
+test("settle refuses a green file that exceeds maxTests", () => {
+  const tracker = newTracker();
+  recordEdit(tracker, "lib/a.test.ts");
+  recordRun(tracker, "lib/a.test.ts", true, 0, 31);
+  const decision = settleDecision(tracker, { ...opts, maxTests: 25 });
+  assert.equal(decision.action, "nudge");
+  assert.match(decision.action === "nudge" ? decision.message : "", /at most 25/);
+});
+
+test("maxTests fails the verdict and a truncated run explains why nothing was written", () => {
+  const over = newTracker();
+  recordEdit(over, "lib/csv-to-sql-v2.test.ts");
+  recordRun(over, "lib/csv-to-sql-v2.test.ts", true, 0, 31);
+  const tooMany = buildReport({
+    framework: "vitest",
+    tracker: over,
+    actions: new Map([["lib/csv-to-sql-v2.test.ts", "created"]]),
+    details: new Map([["lib/csv-to-sql-v2.test.ts", { warnings: [], passedCount: 31, skipped: 0 }]]),
+    violations: [],
+    skippedTargets: [],
+    retryBudget: 4,
+    expectations: { minTests: 8, maxTests: 25 },
+    requireEdits: true,
+  });
+  assert.equal(tooMany.ok, false);
+  assert.equal(tooMany.expectations.met, false);
+  assert.match(tooMany.expectations.notes.join("\n"), /31 tests > maxTests 25/);
+
+  const none = buildReport({
+    framework: "vitest",
+    tracker: newTracker(),
+    actions: new Map(),
+    details: new Map(),
+    violations: [],
+    skippedTargets: [],
+    retryBudget: 4,
+    expectations: {},
+    requireEdits: true,
+    diagnostics: { attempts: 1, startedAt: Date.now(), stopReason: "length", notes: [] },
+  });
+  assert.equal(none.finished, "no_edits");
+  assert.equal(none.ok, false);
+  assert.match(none.diagnostics.notes.join("\n"), /output token limit/);
+  assert.equal(none.reliability.attempts, 1);
+  assert.equal(none.reliability.stopReason, "length");
+  assert.match(formatReport(none), /stop length/);
+});
+
 test("report records budget exhaustion and missed expectations", () => {
   const tracker = newTracker();
   recordEdit(tracker, "src/a.test.ts");

@@ -18,6 +18,7 @@ export interface SettleOptions {
   maxNudges: number;
   retryBudget: number;
   minTests?: number;
+  maxTests?: number;
   requireEdits: boolean;
 }
 
@@ -70,6 +71,12 @@ function unmetLines(t: Tracker, opts: SettleOptions): { line: string; actionable
     if (opts.minTests !== undefined && run.total < opts.minTests) {
       out.push({
         line: `${file}: only ${run.total} tests ran; this profile expects at least ${opts.minTests}`,
+        actionable: true,
+      });
+    }
+    if (opts.maxTests !== undefined && run.total > opts.maxTests) {
+      out.push({
+        line: `${file}: ${run.total} tests ran; this profile allows at most ${opts.maxTests}. Delete cases until you are within the limit, then run_tests again.`,
         actionable: true,
       });
     }
