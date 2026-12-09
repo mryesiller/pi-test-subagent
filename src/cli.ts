@@ -45,8 +45,8 @@ Options:
   --print, -p             Run once and print the report
   --json                  Print the report JSON on stdout
   --dry-run               Print the pi argv and do not launch a model
-  --timeout-ms <n>        Wall-clock limit (default 600000, or runTimeoutMs)
-  --idle-timeout-ms <n>   Print-mode silence limit (0 disables; default max(180000, test timeout + 60s))
+  --timeout-ms <n>        Wall-clock limit (default 600000, or runTimeoutMs). Exit 3
+  --idle-timeout-ms <n>   Print-mode silence limit (0 disables; default max(180000, test timeout + 60s)). Exit 3
   -h, --help
 
 Config precedence: built-in defaults < ~/.pi-test-subagent/ < <root>/.pi-test-subagent/ < --config < flags and PI_TEST_SUBAGENT_* env.

@@ -12,7 +12,12 @@ export interface Tracker {
   edits: Map<string, number>;
   runs: Map<string, RunRecord>;
   nudges: number;
+  /** Full runs whose result was not pass. */
+  failedAttempts: number;
 }
+
+/** Extra green `run_tests` calls allowed after every edited file is already verified. The last one stops the agent. */
+export const REDUNDANT_GREEN_CAP = 2;
 
 export interface SettleOptions {
   maxNudges: number;
@@ -28,7 +33,7 @@ export type SettleDecision =
   | { action: "warn"; message: string };
 
 export function newTracker(): Tracker {
-  return { seq: 0, edits: new Map(), runs: new Map(), nudges: 0 };
+  return { seq: 0, edits: new Map(), runs: new Map(), nudges: 0, failedAttempts: 0 };
 }
 
 export function resetTracker(t: Tracker): void {
@@ -36,6 +41,7 @@ export function resetTracker(t: Tracker): void {
   t.edits.clear();
   t.runs.clear();
   t.nudges = 0;
+  t.failedAttempts = 0;
 }
 
 export function recordEdit(t: Tracker, rel: string): void {
@@ -44,7 +50,45 @@ export function recordEdit(t: Tracker, rel: string): void {
 
 export function recordRun(t: Tracker, rel: string, passed: boolean, failed: number, total: number): void {
   const prev = t.runs.get(rel);
+  if (!passed) t.failedAttempts += 1;
   t.runs.set(rel, { passed, failed, total, seq: ++t.seq, count: (prev?.count ?? 0) + 1 });
+}
+
+export function isReady(t: Tracker, opts: SettleOptions): boolean {
+  return unmetLines(t, opts).length === 0;
+}
+
+export type RunAdmission =
+  | { action: "execute" }
+  | { action: "budget"; message: string }
+  | { action: "done"; message: string; stop: boolean };
+
+/**
+ * Decide whether a full `run_tests` may execute.
+ * `callsPerFile` (the configured budget) includes the first call. Calls after that cap are refused and not counted.
+ * Once every edited file is already green, the call does not run the suite. The `cap`th such call asks the process to stop.
+ */
+export function admitFullRun(t: Tracker, file: string, opts: SettleOptions, redundantSoFar: number, cap = REDUNDANT_GREEN_CAP): RunAdmission {
+  if (isReady(t, opts)) {
+    const next = redundantSoFar + 1;
+    const stop = next >= cap;
+    const message = stop
+      ? "RESULT: DONE  every edited file already passed. Stop calling tools and reply with the short summary."
+      : "RESULT: DONE  every edited file already passed and nothing changed since. Do not call run_tests again. Finish with the short summary.";
+    return { action: "done", message, stop };
+  }
+  const run = t.runs.get(file);
+  const editSeq = t.edits.get(file);
+  if (run && editSeq !== undefined && run.seq >= editSeq && run.count >= opts.retryBudget) {
+    return {
+      action: "budget",
+      message:
+        `RESULT: STOP  ${file}  used ${run.count}/${opts.retryBudget} full run_tests calls ` +
+        `(the cap includes the first call; retries after the first: ${Math.max(0, run.count - 1)}). ` +
+        `Do not call run_tests again. Finish and report the failures.`,
+    };
+  }
+  return { action: "execute" };
 }
 
 function unmetLines(t: Tracker, opts: SettleOptions): { line: string; actionable: boolean }[] {
@@ -102,6 +146,6 @@ export function settleDecision(t: Tracker, opts: SettleOptions): SettleDecision 
       `Call run_tests on each file (no name filter). If a test is wrong, fix the test. ` +
       `If the source looks buggy, skip that test and add \`BUG?: expected X, got Y\`. ` +
       `Do not copy the received value into the expectation. ` +
-      `(reminder ${t.nudges}/${opts.maxNudges}, retry budget ${opts.retryBudget} full runs per file)`,
+      `(reminder ${t.nudges}/${opts.maxNudges}, ${opts.retryBudget} full run_tests calls per file including the first)`,
   };
 }

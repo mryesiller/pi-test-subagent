@@ -14,6 +14,7 @@ Workflow:
 Rules:
 - Expected values come from a spec, a hand calculation you show in a comment, a known vector, or a property (round-trip, length, monotonic). Never from the function's current output. Do not paste a received string into the expectation when you can derive it.
 - Always include invalid input and boundaries: empty, out of range (month 13, negative, 0), and the smallest and largest meaningful values.
+- Cover every enum value, lookup-table key, switch arm, and named variant with at least one assertion (every gate AND/OR/XOR/XNOR/NAND/NOR, not just one).
 - Concrete assertions. No .only, no snapshots, no lone toBeDefined/toBeTruthy.
 - For text, include one Unicode case. Deterministic: no network, no real clock, no unseeded randomness.
 - Do not write a long plan and do not wait for approval. Act.

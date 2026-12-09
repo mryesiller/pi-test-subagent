@@ -13,13 +13,14 @@ interface ToolCtx {
   hasUI: boolean;
   ui: { setStatus(key: string, text: string | undefined): void; notify(message: string, type?: "info" | "warning" | "error"): void };
   signal?: AbortSignal;
+  abort?: () => void;
 }
 import { runTestFile } from "../adapters.js";
 import { describeTarget, listUntested } from "../discover.js";
 import { checkRead, checkWrite, policyFromConfig, relToCwd, staysInside } from "../guard.js";
 import { buildReport } from "../report.js";
 import { emptyDiagnostics, writeSession, type FileDetail, type SessionState } from "../session.js";
-import { newTracker, recordEdit, recordRun, resetTracker, settleDecision } from "../settle.js";
+import { admitFullRun, newTracker, recordEdit, recordRun, resetTracker, settleDecision, type SettleOptions } from "../settle.js";
 import type { Diagnostics, ResolvedConfig, SkippedTarget, Violation } from "../types.js";
 
 function loadRuntimeConfig(): ResolvedConfig {
@@ -74,6 +75,15 @@ export default function piTestSubagent(pi: ExtensionAPI) {
   const existedBefore = new Map<string, boolean>();
   let stepsSinceRun = 0;
   let wroteTest = false;
+  let redundantGreen = 0;
+  let stopForDone = false;
+  const settleOpts = (): SettleOptions => ({
+    maxNudges: config.settleNudges,
+    retryBudget: config.retryBudget,
+    minTests: config.expectations.minTests,
+    maxTests: config.expectations.maxTests,
+    requireEdits: config.requireEdits,
+  });
   const stateFile = process.env.PI_TEST_SUBAGENT_STATE;
 
   const persist = () => {
@@ -87,6 +97,7 @@ export default function piTestSubagent(pi: ExtensionAPI) {
       violations: [...violations],
       skippedTargets: [...skippedTargets],
       diagnostics,
+      failedAttempts: tracker.failedAttempts,
     };
     try {
       writeSession(stateFile, state);
@@ -114,6 +125,22 @@ export default function piTestSubagent(pi: ExtensionAPI) {
         throw new Error(`run_tests only runs test files inside the project, got: ${params.file}`);
       }
       if (!fs.existsSync(path.join(ctx.cwd, rel))) throw new Error(`Test file does not exist: ${rel}. Create it with write first.`);
+      if (!params.only) {
+        const admission = admitFullRun(tracker, rel, settleOpts(), redundantGreen);
+        if (admission.action === "done") {
+          redundantGreen += 1;
+          if (admission.stop) {
+            stopForDone = true;
+            queueMicrotask(() => ctx.abort?.());
+          }
+          persist();
+          return { content: [{ type: "text" as const, text: admission.message }], details: { file: rel, passed: true, failed: 0, total: 0 } };
+        }
+        if (admission.action === "budget") {
+          persist();
+          return { content: [{ type: "text" as const, text: admission.message }], details: { file: rel, passed: false, failed: 0, total: 0 } };
+        }
+      }
       const summary = await runTestFile({
         cwd: ctx.cwd,
         relFile: rel,
@@ -199,6 +226,8 @@ export default function piTestSubagent(pi: ExtensionAPI) {
       diagnostics.errorMessage = undefined;
       diagnostics.lastToolError = undefined;
       diagnostics.startedAt = Date.now();
+      redundantGreen = 0;
+      stopForDone = false;
     }
     return { action: "continue" as const };
   });
@@ -277,13 +306,7 @@ export default function piTestSubagent(pi: ExtensionAPI) {
 
   pi.on("agent_before_settle", async (event, ctx) => {
     if (event.outcome !== "completed" || event.continue) return undefined;
-    const decision = settleDecision(tracker, {
-      maxNudges: config.settleNudges,
-      retryBudget: config.retryBudget,
-      minTests: config.expectations.minTests,
-      maxTests: config.expectations.maxTests,
-      requireEdits: config.requireEdits,
-    });
+    const decision = settleDecision(tracker, settleOpts());
     if (decision.action === "nudge") {
       return {
         continue: true,
@@ -319,6 +342,7 @@ export default function piTestSubagent(pi: ExtensionAPI) {
         expectations: config.expectations,
         requireEdits: config.requireEdits,
         diagnostics,
+        finishedOverride: stopForDone ? "done" : undefined,
       }),
     );
   });

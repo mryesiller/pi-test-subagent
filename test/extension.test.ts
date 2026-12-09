@@ -82,6 +82,53 @@ test("extension blocks source writes, records them, and refuses to settle", asyn
   assert.equal(report.files[0].action, "created");
 });
 
+test("further green run_tests calls say done and the second one stops the agent", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ext-"));
+  fs.writeFileSync(path.join(root, "add.mjs"), "export function add(a, b) { return a + b }\n");
+  const file = path.join(root, "resolved.json");
+  fs.writeFileSync(file, JSON.stringify(config(root)));
+  const reportFile = path.join(root, "report.json");
+  process.env.PI_TEST_SUBAGENT_CONFIG = file;
+  process.env.PI_TEST_SUBAGENT_REPORT = reportFile;
+  const tools = new Map<string, { execute: (...args: any[]) => Promise<any> }>();
+  const handlers = new Map<string, (...args: any[]) => any>();
+  extension({
+    registerTool(tool: { name: string; execute: (...args: any[]) => Promise<any> }) {
+      tools.set(tool.name, tool);
+    },
+    on(event: string, handler: (...args: any[]) => any) {
+      handlers.set(event, handler);
+    },
+  } as any);
+  let aborted = 0;
+  const ctx = { cwd: root, hasUI: false, ui: { notify() {}, setStatus() {} }, abort() { aborted += 1; } };
+  fs.writeFileSync(
+    path.join(root, "add.test.mjs"),
+    `import test from "node:test";\nimport assert from "node:assert/strict";\nimport { add } from "./add.mjs";\ntest("adds", () => { assert.equal(add(2, 3), 5); });\n`,
+  );
+  await handlers.get("tool_call")?.({ toolName: "write", input: { path: "add.test.mjs", content: "x" } }, ctx);
+  await handlers.get("tool_result")?.({ toolName: "write", isError: false, input: { path: "add.test.mjs" }, content: [] }, ctx);
+  const first = await tools.get("run_tests")?.execute("1", { file: "add.test.mjs" }, undefined, undefined, ctx);
+  assert.match(first.content[0].text, /RESULT: PASS/);
+  const second = await tools.get("run_tests")?.execute("2", { file: "add.test.mjs" }, undefined, undefined, ctx);
+  assert.match(second.content[0].text, /RESULT: DONE/);
+  assert.equal(aborted, 0);
+  const third = await tools.get("run_tests")?.execute("3", { file: "add.test.mjs" }, undefined, undefined, ctx);
+  assert.match(third.content[0].text, /Stop calling tools/);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(aborted, 1);
+  const settled = await handlers.get("agent_before_settle")?.({ outcome: "completed", continue: false }, ctx);
+  assert.equal(settled, undefined);
+  await handlers.get("agent_settled")?.();
+  const report = JSON.parse(fs.readFileSync(reportFile, "utf8"));
+  assert.equal(report.finished, "done");
+  assert.equal(report.ok, true);
+  assert.equal(report.reliability.testRuns, 1);
+  assert.equal(report.reliability.failedAttempts, 0);
+  assert.equal(report.runBudget.maxCallsOnFile, 1);
+  assert.equal(report.runBudget.retriesAfterFirst, 0);
+});
+
 test("a later edit keeps a new file marked created, and an existing file is edited", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ext-"));
   const file = path.join(root, "resolved.json");

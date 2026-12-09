@@ -122,7 +122,7 @@ export interface SkippedTarget {
 
 export type CleanupMode = "mark" | "delete" | "leave";
 
-export type FinishedReason = "clean" | "failures" | "budget_exhausted" | "unverified" | "no_edits" | "timeout";
+export type FinishedReason = "clean" | "done" | "failures" | "budget_exhausted" | "unverified" | "no_edits" | "timeout";
 
 /** Model and tool facts collected during the run. `notes` is filled in when the report is built. */
 export interface Diagnostics {
@@ -139,8 +139,10 @@ export interface Diagnostics {
 export interface Reliability {
   /** Assistant responses, including ones that only called tools. */
   attempts: number;
-  /** Full `run_tests` calls (a name filter does not count). */
+  /** Full `run_tests` calls that actually executed (a name filter does not count). */
   testRuns: number;
+  /** How many of `testRuns` did not pass. This is not the per-file cap. */
+  failedAttempts: number;
   /** Milliseconds from start until the first full green run, or null. */
   timeToFirstGreenMs: number | null;
   durationMs: number;
@@ -168,7 +170,12 @@ export interface AgentReport {
   totals: { files: number; passed: number; failed: number; skipped: number };
   skippedTargets: SkippedTarget[];
   violationsBlocked: Violation[];
-  retries: { budget: number; maxUsed: number };
+  /**
+   * Cap on full `run_tests` calls per file, including the first.
+   * `maxCallsOnFile` is the most any one file used. `retriesAfterFirst` is `max(0, maxCallsOnFile - 1)`.
+   * A further full call is refused once a file reaches `callsPerFile`, so `maxCallsOnFile` cannot pass the cap.
+   */
+  runBudget: { callsPerFile: number; maxCallsOnFile: number; retriesAfterFirst: number };
   expectations: { minTests?: number; maxTests?: number; met: boolean; notes: string[] };
   diagnostics: Diagnostics;
   reliability: Reliability;

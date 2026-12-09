@@ -30,6 +30,8 @@ pi-test-subagent --print --json src/palindrome.ts
 
 Useful flags: `--root`, `--model provider/id`, `--framework vitest|jest|node:test|pytest|auto`, `--runner "pnpm exec vitest"`, `--config file.json`, `--retry-budget`, `--min-tests`, `--max-tests`, `--cleanup mark|delete|leave`, `--timeout-ms`, `--idle-timeout-ms`, `--dry-run`.
 
+Exit codes: `0` the report is ok, `1` the report is not ok, `2` bad config or usage, `3` the wall-clock or idle limit killed the run. A timeout does not exit `143`.
+
 ## MCP
 
 The stdio server exposes one tool, `write_unit_tests`:
@@ -139,8 +141,9 @@ Run control:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `runTimeoutMs` | 600000 | Wall-clock limit for one agent run. `--timeout-ms` overrides it. |
-| `idleTimeoutMs` | `max(180000, testTimeoutMs + 60000)` | In print/MCP mode, kill the run after this long with no tokens and no tool activity. `0` disables it. Should be longer than `testTimeoutMs`. |
+| `retryBudget` | 4 | Full `run_tests` calls per file, including the first. The next call is refused and not counted. |
+| `runTimeoutMs` | 600000 | Wall-clock limit for one agent run. `--timeout-ms` overrides it. Exit code `3`. |
+| `idleTimeoutMs` | `max(180000, testTimeoutMs + 60000)` | In print/MCP mode, kill the run after this long with no tokens and no tool activity. `0` disables it. Should be longer than `testTimeoutMs`. Exit code `3`. |
 | `maxStepsWithoutRun` | 6 | After the first test write, further reads and edits are blocked until `run_tests`. |
 | `cleanupUnverified` | `mark` | Files never verified by a later full `run_tests`. `mark` inserts an `UNVERIFIED` banner (default). `delete` removes files this run created and marks files that already existed. `leave` only lists them in the report. |
 | `model.maxTokens` | 32768 when a model is set | Output token limit written into pi's `models.json` for a custom endpoint. |
@@ -153,11 +156,11 @@ Framework detection looks at dependencies and config files: Vitest, then Jest, t
 
 - Only test files can be created or edited. The default allow-list is `*.test.*`, `*.spec.*`, `test_*.py`, and `*_test.py`, and the basename must look like a test unless `requireTestLikeName` is false. `write` will not overwrite an existing test; use `edit`.
 - Shell tools are not enabled. `bash` / `powershell` calls are blocked, including `node --check` as a fake success.
-- The run cannot finish until every file it changed has a later full `run_tests` that printed `RESULT: PASS`, or the retry budget / nudge cap is exhausted. A name filter does not count. After the first write, more than `maxStepsWithoutRun` reads or edits are blocked until that run.
+- The run cannot finish until every file it changed has a later full `run_tests` that printed `RESULT: PASS`, or the run cap / nudge cap is exhausted. `retryBudget` is that cap and includes the first full call. A name filter does not count. After every edited file is already green, another `run_tests` returns `RESULT: DONE` and does not run the suite; the second one stops the agent with `finished: "done"`. After the first write, more than `maxStepsWithoutRun` reads or edits are blocked until that run.
 - A runner that exits non-zero is a failure even when every assertion passed (unhandled rejection, leftover timer, "Errors 1 error").
 - `.only`, snapshots, `expect(fn(x)).toBe(fn(x))`, and tests with no assertion fail the run even if the runner is green.
-- Expected values are supposed to come from a spec, a hand calculation, or a known vector, including invalid inputs and boundaries. If the source looks buggy, skip that case with a `BUG?` comment instead of encoding the bug as the expected value. The process can block the tautology above; it cannot prove every literal was derived independently.
-- The machine-readable report (also printed with `--json`) lists files (`created` or `edited`), counts, skipped targets, blocked violations, whether the test-count expectation was met, and reliability (attempts, test runs, time to first green, stop reason). A killed or report-less process still writes `finished: "timeout"` and names unverified files. A run that writes nothing includes the cause, such as `stopReason: length` when the output token limit truncated the response.
+- Expected values are supposed to come from a spec, a hand calculation, or a known vector, including invalid inputs and boundaries. Cover every enum value, lookup-table key, switch arm, and named variant (every gate AND/OR/XOR/XNOR/NAND/NOR, not just one). If the source looks buggy, skip that case with a `BUG?` comment instead of encoding the bug as the expected value. The process can block the tautology above; it cannot prove every literal was derived independently.
+- The machine-readable report (also printed with `--json`) lists files (`created` or `edited`), counts, skipped targets, blocked violations, and whether the test-count expectation was met. `expectations.met` is false when no test file was created or edited, and when a file is under `minTests`. `runBudget.callsPerFile` is the enforced cap (including the first call). `runBudget.maxCallsOnFile` is the most any file used. `runBudget.retriesAfterFirst` is `maxCallsOnFile - 1`. `reliability.testRuns` is the sum of full calls. `reliability.failedAttempts` is how many of those calls failed. A killed or report-less process still writes `finished: "timeout"` and exits `3`. A run that writes nothing includes the cause, such as `stopReason: length` when the output token limit truncated the response.
 
 ## Türkçe hızlı başlangıç
 
@@ -168,7 +171,7 @@ pi-test-subagent init
 pi-test-subagent src/modul.ts
 ```
 
-Ajan yalnızca test dosyası yazar, testi gerçekten çalıştırır ve yeşil olmayan koşuyu bitmiş saymaz. `maxTests` aşılırsa sonuç başarısızdır. Dosyayı tek cevapta yazmak yerine kısa bir iskelet yazın, `run_tests` çağırın, sonra `edit` ile ekleyin. Model için `--model anthropic/...` veya profildeki `model.baseUrl` kullanılır; yerel sunucu çoğu zaman başka bir LAN makinesindedir (`http://LAN_HOST:8888/v1`). `maxTokens` varsayılanı 32768'dir. Anahtarları dosyaya yazmayın; `apiKeyEnv` kullanın. Zaman aşımı `finished: "timeout"` raporu yazar. `cleanupUnverified` (`mark` varsayılan, `delete`, `leave`) doğrulanmamış test dosyalarına ne olacağını seçer. Proje ayarı `.pi-test-subagent/config.json` içindedir ve komut satırı bayrakları onu ezer.
+Ajan yalnızca test dosyası yazar, testi gerçekten çalıştırır ve yeşil olmayan koşuyu bitmiş saymaz. `maxTests` aşılırsa sonuç başarısızdır. Dosyayı tek cevapta yazmak yerine kısa bir iskelet yazın, `run_tests` çağırın, sonra `edit` ile ekleyin. Model için `--model anthropic/...` veya profildeki `model.baseUrl` kullanılır; yerel sunucu çoğu zaman başka bir LAN makinesindedir (`http://LAN_HOST:8888/v1`). `maxTokens` varsayılanı 32768'dir. Anahtarları dosyaya yazmayın; `apiKeyEnv` kullanın. Zaman aşımı `finished: "timeout"` raporu yazar ve süreç `3` ile çıkar (`143` değil). Hiç test dosyası yazılmazsa `expectations.met` yanlıştır. `retryBudget` dosya başına ilk çağrı dahil tam `run_tests` sayısıdır. Enum, tablo, switch ve adlandırılmış her seçenek için en az bir assertion gerekir. `cleanupUnverified` (`mark` varsayılan, `delete`, `leave`) doğrulanmamış test dosyalarına ne olacağını seçer. Proje ayarı `.pi-test-subagent/config.json` içindedir ve komut satırı bayrakları onu ezer.
 
 ## Development
 

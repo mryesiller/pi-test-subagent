@@ -20,6 +20,8 @@ export interface SessionState {
   violations: Violation[];
   skippedTargets: SkippedTarget[];
   diagnostics: Diagnostics;
+  /** Full runs that did not pass. Omitted snapshots count as 0. */
+  failedAttempts?: number;
 }
 
 export function emptyDiagnostics(now = Date.now()): Diagnostics {
@@ -47,5 +49,5 @@ export function trackerFromSession(state: SessionState): Tracker {
   let seq = 0;
   for (const [, value] of state.edits) seq = Math.max(seq, value);
   for (const [, run] of state.runs) seq = Math.max(seq, run.seq);
-  return { seq, edits: new Map(state.edits), runs: new Map(state.runs), nudges: 0 };
+  return { seq, edits: new Map(state.edits), runs: new Map(state.runs), nudges: 0, failedAttempts: state.failedAttempts ?? 0 };
 }

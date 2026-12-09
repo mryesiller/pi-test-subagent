@@ -9,8 +9,23 @@ import { buildAppend, buildUserPrompt, type TaskKind } from "./prompt.js";
 import { buildReport, formatReport } from "./report.js";
 import { emptyDiagnostics, readSession, trackerFromSession, type SessionState } from "./session.js";
 import { newTracker } from "./settle.js";
-import { clip } from "./process.js";
+import { clip, killProcessTree } from "./process.js";
 import type { AgentReport, ResolvedConfig, ResolvedModel } from "./types.js";
+
+/** Success. */
+export const EXIT_OK = 0;
+/** The run finished and the report is not ok. */
+export const EXIT_FAILURE = 1;
+/** Config or usage error. Set by the CLI, not by `launch`. */
+export const EXIT_USAGE = 2;
+/** Our wall-clock or idle timeout killed the child. Not 143 (SIGTERM). */
+export const EXIT_TIMEOUT = 3;
+
+export function exitCodeForRun(ok: boolean, timedOut: boolean): number {
+  if (ok) return EXIT_OK;
+  if (timedOut) return EXIT_TIMEOUT;
+  return EXIT_FAILURE;
+}
 
 export interface LaunchRequest {
   kind: TaskKind;
@@ -136,7 +151,7 @@ export async function launch(config: ResolvedConfig, request: LaunchRequest): Pr
   report = applyUnverifiedCleanup(config.projectRoot, report, config.cleanupUnverified);
   const human = formatReport(report);
   if (process.env.PI_TEST_SUBAGENT_KEEP !== "1") fs.rmSync(runtimeDir, { recursive: true, force: true });
-  return { exitCode: report.ok ? 0 : result.code ?? 1, report, human, modelText: result.stdout.trim(), argv };
+  return { exitCode: exitCodeForRun(report.ok, result.timedOut), report, human, modelText: result.stdout.trim(), argv };
 }
 
 export function finalizeReport(
@@ -241,6 +256,7 @@ function runPi(
     const child = spawn(process.execPath, argv, {
       cwd,
       env,
+      detached: true,
       stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit",
     });
     let stdout = "";
@@ -249,6 +265,7 @@ function runPi(
     let timedOut = false;
     let idle = false;
     let settled = false;
+    let killTimer: NodeJS.Timeout | undefined;
     const mark = () => {
       lastProgress = Date.now();
     };
@@ -256,8 +273,8 @@ function runPi(
       if (settled || timedOut) return;
       timedOut = true;
       idle = kind === "idle";
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 1500);
+      killProcessTree(child.pid, "SIGTERM");
+      killTimer = setTimeout(() => killProcessTree(child.pid, "SIGKILL"), 1500);
     };
     if (capture && child.stdout && child.stderr) {
       child.stdout.on("data", (chunk) => {
@@ -285,6 +302,7 @@ function runPi(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
       if (idleTimer) clearInterval(idleTimer);
       resolve({ code, stdout, stderr, timedOut, idle });
     };
@@ -292,6 +310,7 @@ function runPi(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
       if (idleTimer) clearInterval(idleTimer);
       reject(error);
     });
