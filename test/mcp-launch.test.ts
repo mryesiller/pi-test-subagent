@@ -63,7 +63,8 @@ test("models.json keeps secrets as env references and skips built-in providers",
     apiKeyRef: "$LOCAL_LLM_API_KEY",
     compat: { supportsDeveloperRole: false },
   });
-  const provider = local.providers.local as { apiKey: string; baseUrl: string };
+  const provider = local.providers.local as { apiKey: string; baseUrl: string; models: { maxTokens: number }[] };
   assert.equal(provider.apiKey, "$LOCAL_LLM_API_KEY");
   assert.equal(provider.baseUrl, "http://127.0.0.1:8888/v1");
+  assert.equal(provider.models[0]?.maxTokens, 32768);
 });

@@ -16,7 +16,8 @@ interface Args {
   json: boolean;
   dryRun: boolean;
   configFile?: string;
-  timeoutMs: number;
+  timeoutMs?: number;
+  idleTimeoutMs?: number;
   cli: Profile;
 }
 
@@ -39,10 +40,13 @@ Options:
   --config <file>         Extra profile JSON (above the project profile, below flags)
   --retry-budget <n>      Full test runs per file (default 4)
   --min-tests <n>         Minimum executed tests per file
+  --max-tests <n>         Maximum executed tests per file (hard fail)
+  --cleanup <mode>        mark (default) | delete | leave unverified files
   --print, -p             Run once and print the report
   --json                  Print the report JSON on stdout
   --dry-run               Print the pi argv and do not launch a model
-  --timeout-ms <n>        Whole-run timeout (default 600000)
+  --timeout-ms <n>        Wall-clock limit (default 600000, or runTimeoutMs)
+  --idle-timeout-ms <n>   Print-mode silence limit (0 disables; default max(180000, test timeout + 60s))
   -h, --help
 
 Config precedence: built-in defaults < ~/.pi-test-subagent/ < <root>/.pi-test-subagent/ < --config < flags and PI_TEST_SUBAGENT_* env.
@@ -97,7 +101,14 @@ async function run(args: Args): Promise<void> {
   }
   config.requireEdits = args.kind !== "free" || args.arg.trim().length > 0;
   const print = args.print || args.json || !process.stdout.isTTY;
-  const result = await launch(config, { kind: args.kind, arg: args.arg, print, timeoutMs: args.timeoutMs, dryRun: args.dryRun });
+  const result = await launch(config, {
+    kind: args.kind,
+    arg: args.arg,
+    print,
+    timeoutMs: args.timeoutMs ?? config.runTimeoutMs,
+    idleTimeoutMs: args.idleTimeoutMs,
+    dryRun: args.dryRun,
+  });
   if (args.dryRun) {
     process.stdout.write(`${result.argv.join(" ")}\n`);
     return;
@@ -140,7 +151,6 @@ function parseArgs(argv: string[]): Args {
     print: false,
     json: false,
     dryRun: false,
-    timeoutMs: 600_000,
     cli: {},
   };
   const positionals: string[] = [];
@@ -181,8 +191,19 @@ function parseArgs(argv: string[]): Args {
       case "--min-tests":
         args.cli.expectations = { ...(args.cli.expectations ?? {}), minTests: Number(next()) };
         break;
+      case "--max-tests":
+        args.cli.expectations = { ...(args.cli.expectations ?? {}), maxTests: Number(next()) };
+        break;
+      case "--cleanup":
+        args.cli.cleanupUnverified = next() as Profile["cleanupUnverified"];
+        break;
       case "--timeout-ms":
         args.timeoutMs = Number(next());
+        if (!Number.isInteger(args.timeoutMs) || args.timeoutMs < 1) throw new ConfigError("--timeout-ms must be a positive integer");
+        break;
+      case "--idle-timeout-ms":
+        args.idleTimeoutMs = Number(next());
+        if (!Number.isInteger(args.idleTimeoutMs) || args.idleTimeoutMs < 0) throw new ConfigError("--idle-timeout-ms must be an integer >= 0");
         break;
       case "--print":
       case "-p":

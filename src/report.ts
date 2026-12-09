@@ -1,4 +1,4 @@
-import type { AgentReport, Expectations, FileReport, FinishedReason, RunSummary, SkippedTarget, Violation } from "./types.js";
+import type { AgentReport, Diagnostics, Expectations, FileReport, FinishedReason, RunSummary, SkippedTarget, Violation } from "./types.js";
 import type { RunRecord, Tracker } from "./settle.js";
 
 export interface ReportInput {
@@ -11,6 +11,11 @@ export interface ReportInput {
   retryBudget: number;
   expectations: Expectations;
   requireEdits: boolean;
+  /** In-progress diagnostics. `notes` is replaced when the report is built. */
+  diagnostics?: Diagnostics;
+  /** Forces the finished reason. Used when the process is killed or exits before settle. */
+  finishedOverride?: FinishedReason;
+  outcomeNote?: string;
 }
 
 export function buildReport(input: ReportInput): AgentReport {
@@ -27,7 +32,7 @@ export function buildReport(input: ReportInput): AgentReport {
   let expectationsMet = true;
   if (input.expectations.minTests !== undefined) {
     for (const file of files) {
-      if (file.total < input.expectations.minTests) {
+      if (file.result !== "not_run" && file.total < input.expectations.minTests) {
         expectationsMet = false;
         notes.push(`${file.path}: ${file.total} tests < minTests ${input.expectations.minTests}`);
       }
@@ -35,7 +40,8 @@ export function buildReport(input: ReportInput): AgentReport {
   }
   if (input.expectations.maxTests !== undefined) {
     for (const file of files) {
-      if (file.total > input.expectations.maxTests) {
+      if (file.result !== "not_run" && file.total > input.expectations.maxTests) {
+        expectationsMet = false;
         notes.push(`${file.path}: ${file.total} tests > maxTests ${input.expectations.maxTests}`);
       }
     }
@@ -43,6 +49,10 @@ export function buildReport(input: ReportInput): AgentReport {
 
   const finished = finishReason(files, input);
   const ok = finished === "clean" && expectationsMet && (!input.requireEdits || files.length > 0);
+
+  const diagnostics = explainDiagnostics(input.diagnostics, input.tracker.edits.size === 0, input.outcomeNote);
+  const testRuns = files.reduce((sum, file) => sum + file.runs, 0);
+  const startedAt = input.diagnostics?.startedAt ?? Date.now();
 
   const totals = files.reduce(
     (acc, file) => {
@@ -70,6 +80,14 @@ export function buildReport(input: ReportInput): AgentReport {
       maxTests: input.expectations.maxTests,
       met: expectationsMet,
       notes,
+    },
+    diagnostics,
+    reliability: {
+      attempts: input.diagnostics?.attempts ?? 0,
+      testRuns,
+      timeToFirstGreenMs: input.diagnostics?.firstGreenAt !== undefined ? input.diagnostics.firstGreenAt - startedAt : null,
+      durationMs: Math.max(0, Date.now() - startedAt),
+      stopReason: input.diagnostics?.stopReason,
     },
   };
 }
@@ -99,7 +117,40 @@ function fileReport(
   };
 }
 
+function explainDiagnostics(diagnostics: Diagnostics | undefined, noEdits: boolean, outcomeNote?: string): Diagnostics {
+  const notes: string[] = [];
+  if (outcomeNote) notes.push(outcomeNote);
+  if (noEdits) {
+    if (diagnostics?.stopReason === "length") {
+      notes.push(
+        "No test file was written because the model hit the output token limit (stopReason: length). The response was truncated. Raise maxTokens or write a shorter skeleton, then append with edit.",
+      );
+    } else if (diagnostics?.stopReason === "error") {
+      notes.push(`No test file was written because the model request failed${diagnostics.errorMessage ? `: ${diagnostics.errorMessage}` : "."}`);
+    } else if (diagnostics?.stopReason === "aborted") {
+      notes.push("No test file was written because the model turn was aborted.");
+    } else if (!outcomeNote) {
+      notes.push("No test file was written. The model finished without a write or edit.");
+    }
+  } else if (diagnostics?.stopReason === "length") {
+    notes.push("A model response was truncated (stopReason: length). The last write may be incomplete.");
+  }
+  if (diagnostics?.lastToolError) notes.push(`Last tool error: ${diagnostics.lastToolError}`);
+  else if (diagnostics?.errorMessage && diagnostics.stopReason !== "error") notes.push(`Model error: ${diagnostics.errorMessage}`);
+  return {
+    attempts: diagnostics?.attempts ?? 0,
+    startedAt: diagnostics?.startedAt ?? Date.now(),
+    firstGreenAt: diagnostics?.firstGreenAt,
+    stopReason: diagnostics?.stopReason,
+    rawStopReason: diagnostics?.rawStopReason,
+    errorMessage: diagnostics?.errorMessage,
+    lastToolError: diagnostics?.lastToolError,
+    notes,
+  };
+}
+
 function finishReason(files: FileReport[], input: ReportInput): FinishedReason {
+  if (input.finishedOverride) return input.finishedOverride;
   if (input.requireEdits && input.tracker.edits.size === 0) return "no_edits";
   if (files.some((f) => f.result === "not_run")) return "unverified";
   if (files.some((f) => (f.result === "fail" || f.result === "error") && f.runs >= input.retryBudget)) return "budget_exhausted";
@@ -135,6 +186,17 @@ export function formatReport(report: AgentReport): string {
   if (!report.expectations.met || report.expectations.notes.length) {
     lines.push(`expectations met: ${report.expectations.met}`);
     for (const note of report.expectations.notes) lines.push(`  ${note}`);
+  }
+  const reliability = report.reliability;
+  if (reliability) {
+    const green = reliability.timeToFirstGreenMs === null ? "n/a" : `${(reliability.timeToFirstGreenMs / 1000).toFixed(1)}s`;
+    lines.push(
+      `reliability: attempts ${reliability.attempts}, test runs ${reliability.testRuns}, time to first green ${green}, stop ${reliability.stopReason ?? "n/a"}, duration ${(reliability.durationMs / 1000).toFixed(1)}s`,
+    );
+  }
+  for (const note of report.diagnostics?.notes ?? []) lines.push(`cause: ${note}`);
+  if (report.cleanup && (report.cleanup.marked.length || report.cleanup.deleted.length)) {
+    lines.push(`unverified files (${report.cleanup.mode}): marked ${report.cleanup.marked.length}, deleted ${report.cleanup.deleted.length}`);
   }
   return lines.join("\n");
 }

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { runTestFile, summarizeAssertionJson, summarizeJunit } from "../src/adapters.ts";
+import { applyProcessExit, runTestFile, summarizeAssertionJson, summarizeJunit } from "../src/adapters.ts";
 import { lintTestSource } from "../src/lint-test.ts";
 import { testPathFor } from "../src/naming.ts";
 import { scanExports } from "../src/discover.ts";
@@ -45,6 +45,43 @@ test("summarize vitest JSON and junit", () => {
   assert.equal(junit.passedCount, 1);
   assert.equal(junit.failed, 1);
   assert.match(junit.text, /RESULT: FAIL/);
+});
+
+test("a non-zero exit with every assertion passing is a failure", () => {
+  const summary = applyProcessExit(
+    { text: "RESULT: PASS  a.test.ts  (passed 1, failed 0, skipped 0) in 0.1s", passed: true, failed: 0, passedCount: 1, skipped: 0, total: 1, warnings: [] },
+    { code: 1, stdout: "Errors  1 error", stderr: "Unhandled Rejection\nError: boom" },
+    "vitest",
+  );
+  assert.equal(summary.passed, false);
+  assert.match(summary.text, /RESULT: FAIL/);
+  assert.match(summary.text, /UNHANDLED ERROR/);
+  assert.match(summary.text, /boom/);
+  const clean = applyProcessExit(
+    { text: "RESULT: PASS", passed: true, failed: 0, passedCount: 1, skipped: 0, total: 1, warnings: [] },
+    { code: 0, stdout: "", stderr: "" },
+    "jest",
+  );
+  assert.equal(clean.passed, true);
+});
+
+test("vitest unhandled rejection is not reported as a pass", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-vitest-unhandled-"));
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ type: "module" }));
+  fs.writeFileSync(
+    path.join(dir, "boom.test.ts"),
+    `import { expect, it } from "vitest";\nit("passes", () => { expect(1 + 1).toBe(2); });\nPromise.reject(new Error("boom-unhandled"));\n`,
+  );
+  const summary = await runTestFile({
+    cwd: dir,
+    relFile: "boom.test.ts",
+    framework: "vitest",
+    runner: `${process.execPath} ${path.join(root, "node_modules/vitest/vitest.mjs")}`,
+    timeoutMs: 60_000,
+  });
+  assert.equal(summary.passed, false, summary.text);
+  assert.match(summary.text, /UNHANDLED ERROR/);
+  assert.match(summary.text, /boom-unhandled/);
 });
 
 test("runs a vitest file", async () => {

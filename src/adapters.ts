@@ -36,14 +36,14 @@ async function runVitest(opts: AdapterRunOptions): Promise<RunSummary> {
   if (!bin) return fail("RESULT: ERROR  vitest not found in node_modules. Install it or set runner in .pi-test-subagent/config.json.");
   return withTempDir(async (dir) => {
     const outFile = path.join(dir, "report.json");
-    const args = `run ${shQuote(opts.relFile)} --reporter=json --outputFile=${shQuote(outFile)}`;
+    const args = `run ${shQuote(opts.relFile)} --reporter=json --reporter=verbose --outputFile=${shQuote(outFile)}`;
     const pattern = opts.testNamePattern ? ` -t ${shQuote(opts.testNamePattern)}` : "";
     const started = Date.now();
     const result = await runShell(`${bin} ${args}${pattern}`, { cwd: opts.cwd, timeoutMs: opts.timeoutMs, signal: opts.signal });
     if (result.timedOut) return fail(`RESULT: FAIL  ${opts.relFile}  timed out after ${opts.timeoutMs / 1000}s`);
     if (!fs.existsSync(outFile)) return fail(`RESULT: ERROR  vitest produced no JSON report.\n${clip(stripAnsi(result.stderr || result.stdout), 1500)}`);
     const json = JSON.parse(fs.readFileSync(outFile, "utf8"));
-    return summarizeAssertionJson(json, opts, Date.now() - started);
+    return applyProcessExit(summarizeAssertionJson(json, opts, Date.now() - started), result, "vitest");
   });
 }
 
@@ -62,7 +62,7 @@ async function runJest(opts: AdapterRunOptions): Promise<RunSummary> {
     if (result.timedOut) return fail(`RESULT: FAIL  ${opts.relFile}  timed out after ${opts.timeoutMs / 1000}s`);
     if (!fs.existsSync(outFile)) return fail(`RESULT: ERROR  jest produced no JSON report.\n${clip(stripAnsi(result.stderr || result.stdout), 1500)}`);
     const json = JSON.parse(fs.readFileSync(outFile, "utf8"));
-    return summarizeAssertionJson(json, opts, Date.now() - started);
+    return applyProcessExit(summarizeAssertionJson(json, opts, Date.now() - started), result, "jest");
   });
 }
 
@@ -84,7 +84,7 @@ async function runNodeTest(opts: AdapterRunOptions): Promise<RunSummary> {
       return fail(`RESULT: ERROR  node:test produced no report.\n${clip(stripAnsi(result.stderr || result.stdout), 1500)}`);
     }
     const json = JSON.parse(fs.readFileSync(outFile, "utf8")) as { tests?: NodeTestRow[] };
-    return summarizeNode(json.tests ?? [], opts, Date.now() - started);
+    return applyProcessExit(summarizeNode(json.tests ?? [], opts, Date.now() - started), result, "node:test");
   } finally {
     fs.rmSync(outFile, { force: true });
   }
@@ -110,7 +110,7 @@ async function runPytest(opts: AdapterRunOptions): Promise<RunSummary> {
     });
     if (result.timedOut) return fail(`RESULT: FAIL  ${opts.relFile}  timed out after ${opts.timeoutMs / 1000}s`);
     if (!fs.existsSync(outFile)) return fail(`RESULT: ERROR  pytest produced no junit report.\n${clip(stripAnsi(result.stderr || result.stdout), 1500)}`);
-    return summarizeJunit(fs.readFileSync(outFile, "utf8"), opts, Date.now() - started);
+    return applyProcessExit(summarizeJunit(fs.readFileSync(outFile, "utf8"), opts, Date.now() - started), result, "pytest");
   });
 }
 
@@ -218,6 +218,31 @@ export function summarizeJunit(xml: string, opts: Pick<AdapterRunOptions, "cwd" 
     skipped,
     total: cases.length,
     warnings: warnings.map((warning) => warning.message),
+  };
+}
+
+/**
+ * A runner can exit non-zero after every assertion passed (unhandled rejection, open handle, suite-level error).
+ * The JSON or JUnit report hides that. Treat it as a failure and keep the runner's own message.
+ */
+export function applyProcessExit(summary: RunSummary, result: { code: number | null; stdout: string; stderr: string }, runnerName: string): RunSummary {
+  if (!summary.passed || result.code === 0 || result.code === null) return summary;
+  const detail = clip(
+    stripAnsi(`${result.stderr}\n${result.stdout}`)
+      .split("\n")
+      .filter((line) => line.trim() && !/^\s*at\s/.test(line))
+      .slice(0, 14)
+      .join("\n"),
+    1500,
+  );
+  return {
+    ...summary,
+    passed: false,
+    failed: summary.failed + 1,
+    text:
+      summary.text.replace("RESULT: PASS", "RESULT: FAIL") +
+      `\nUNHANDLED ERROR: ${runnerName} exited with code ${result.code} although every assertion passed ` +
+      `(usually an unhandled promise rejection, a leftover timer, or a suite-level error such as "Errors 1 error").\n${detail}`,
   };
 }
 

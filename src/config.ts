@@ -58,9 +58,16 @@ const TOP_KEYS = new Set([
   "settleNudges",
   "expectations",
   "testTimeoutMs",
+  "runTimeoutMs",
+  "idleTimeoutMs",
+  "maxStepsWithoutRun",
+  "cleanupUnverified",
   "model",
   "thinking",
 ]);
+
+export const DEFAULT_MAX_TOKENS = 32_768;
+const CLEANUP = new Set(["mark", "delete", "leave"]);
 
 export interface ConfigLayer {
   /** Label shown in diagnostics. */
@@ -166,6 +173,10 @@ export function loadConfig(opts: LoadOptions): ResolvedConfig {
     settleNudges: merged.settleNudges ?? 3,
     expectations: merged.expectations ?? {},
     testTimeoutMs: merged.testTimeoutMs ?? 120_000,
+    runTimeoutMs: merged.runTimeoutMs ?? 600_000,
+    idleTimeoutMs: merged.idleTimeoutMs ?? Math.max(180_000, (merged.testTimeoutMs ?? 120_000) + 60_000),
+    maxStepsWithoutRun: merged.maxStepsWithoutRun ?? 6,
+    cleanupUnverified: merged.cleanupUnverified ?? "mark",
     model,
     thinking: merged.thinking ?? "off",
     requireEdits: false,
@@ -215,6 +226,15 @@ export function validateProfile(input: unknown, source = "config"): Profile {
   if (input.settleNudges !== undefined) profile.settleNudges = positiveInt(input.settleNudges, `${source}.settleNudges`, 10);
   if (input.expectations !== undefined) profile.expectations = validateExpectations(input.expectations, `${source}.expectations`);
   if (input.testTimeoutMs !== undefined) profile.testTimeoutMs = positiveInt(input.testTimeoutMs, `${source}.testTimeoutMs`, 600_000);
+  if (input.runTimeoutMs !== undefined) profile.runTimeoutMs = positiveInt(input.runTimeoutMs, `${source}.runTimeoutMs`, 86_400_000);
+  if (input.idleTimeoutMs !== undefined) profile.idleTimeoutMs = nonNegativeInt(input.idleTimeoutMs, `${source}.idleTimeoutMs`, 86_400_000);
+  if (input.maxStepsWithoutRun !== undefined) profile.maxStepsWithoutRun = positiveInt(input.maxStepsWithoutRun, `${source}.maxStepsWithoutRun`, 100);
+  if (input.cleanupUnverified !== undefined) {
+    if (typeof input.cleanupUnverified !== "string" || !CLEANUP.has(input.cleanupUnverified)) {
+      throw new ConfigError(`${source}: cleanupUnverified must be mark, delete, or leave`);
+    }
+    profile.cleanupUnverified = input.cleanupUnverified as Profile["cleanupUnverified"];
+  }
   if (input.model !== undefined) profile.model = validateModel(input.model, `${source}.model`);
   if (input.thinking !== undefined) {
     if (typeof input.thinking !== "string" || !THINKING.has(input.thinking as ThinkingLevel)) {
@@ -292,7 +312,7 @@ function resolveModel(model: Partial<ModelProfile> | undefined): ResolvedModel |
     apiKeyEnv: model.apiKeyEnv,
     apiKeyRef,
     contextWindow: model.contextWindow,
-    maxTokens: model.maxTokens,
+    maxTokens: model.maxTokens ?? DEFAULT_MAX_TOKENS,
     reasoning: model.reasoning,
     compat: model.compat,
   };
@@ -385,6 +405,13 @@ function stringList(input: unknown, source: string, roots: boolean): string[] {
 function positiveInt(input: unknown, source: string, max: number): number {
   if (typeof input !== "number" || !Number.isInteger(input) || input < 1 || input > max) {
     throw new ConfigError(`${source} must be an integer from 1 to ${max}`);
+  }
+  return input;
+}
+
+function nonNegativeInt(input: unknown, source: string, max: number): number {
+  if (typeof input !== "number" || !Number.isInteger(input) || input < 0 || input > max) {
+    throw new ConfigError(`${source} must be an integer from 0 to ${max}`);
   }
   return input;
 }
