@@ -1,0 +1,26 @@
+{
+  "framework": "vitest",
+  "sourceRoots": ["lib"],
+  "naming": { "pattern": "{dir}/{name}.test.{ext}" },
+  "allowedWriteGlobs": ["**/*.test.ts", "**/*.test.tsx"],
+  "retryBudget": 4,
+  "settleNudges": 3,
+  "expectations": { "minTests": 8, "maxTests": 25 },
+  "thinking": "off",
+  "testTimeoutMs": 120000,
+  "model": {
+    "provider": "local",
+    "id": "unsloth/Qwen4-35B-A3B-GGUF",
+    "name": "Qwen 35B-A3B (2-bit, OpenAI-compatible)",
+    "baseUrl": "http://127.0.0.1:8888/v1",
+    "api": "openai-completions",
+    "apiKeyEnv": "LOCAL_LLM_API_KEY",
+    "contextWindow": 32768,
+    "maxTokens": 4096,
+    "reasoning": false,
+    "compat": {
+      "supportsDeveloperRole": false,
+      "supportsReasoningEffort": false
+    }
+  }
+}
