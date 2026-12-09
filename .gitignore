@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.DS_Store
+examples/sample-ts-vitest/node_modules/
+examples/sample-ts-vitest/coverage/
+test/fixtures/**/node_modules/
+.pi-test-subagent-runtime/

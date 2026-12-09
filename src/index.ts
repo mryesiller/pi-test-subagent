@@ -1,0 +1,11 @@
+export { runTestFile, summarizeAssertionJson, summarizeJunit } from "./adapters.js";
+export { ConfigError, detectFramework, loadConfig, mergeProfile, projectConfigDir, readProfile, userConfigDir, validateProfile } from "./config.js";
+export { describeTarget, listUntested, scanExports } from "./discover.js";
+export { HARD_DENY_GLOBS, checkRead, checkWrite, isTestLikeName, relToCwd, staysInside } from "./guard.js";
+export { launch, modelsJson, packageRoot, piCliPath } from "./launch.js";
+export { lintTestSource } from "./lint-test.js";
+export { createMcpServer, startMcpServer, writeUnitTestsInput, WRITE_UNIT_TESTS_TOOL } from "./mcp.js";
+export { testPathFor } from "./naming.js";
+export { buildReport, formatReport } from "./report.js";
+export { newTracker, recordEdit, recordRun, resetTracker, settleDecision } from "./settle.js";
+export type { AgentReport, Framework, Profile, ResolvedConfig, RunSummary } from "./types.js";
