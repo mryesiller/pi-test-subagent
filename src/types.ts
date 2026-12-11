@@ -194,6 +194,6 @@ export interface RunSummary {
 }
 
 export interface LintWarning {
-  code: "only" | "snapshot" | "tautology" | "no-assert" | "weak";
+  code: "only" | "snapshot" | "tautology" | "no-assert" | "weak" | "probe";
   message: string;
 }

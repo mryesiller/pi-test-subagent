@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { applyProcessExit, runTestFile, summarizeAssertionJson, summarizeJunit } from "../src/adapters.ts";
-import { lintTestSource } from "../src/lint-test.ts";
+import { lintBlocksPass, lintTestSource } from "../src/lint-test.ts";
 import { testPathFor } from "../src/naming.ts";
 import { scanExports } from "../src/discover.ts";
 
@@ -22,11 +22,19 @@ test("naming and export scan", () => {
   assert.deepEqual(names, ["a", "c", "K", "e", "g", "main", "add"]);
 });
 
-test("static lint blocks copied expectations, .only, and snapshots", () => {
+test("static lint blocks copied expectations, .only, snapshots, and probe assertions", () => {
   const warnings = lintTestSource(`it.only("a", () => { expect(fn(1)).toBe(fn(1)); expect(x).toMatchSnapshot(); });`);
   assert.ok(warnings.some((warning) => warning.code === "only"));
   assert.ok(warnings.some((warning) => warning.code === "tautology"));
   assert.ok(warnings.some((warning) => warning.code === "snapshot"));
+
+  const softWarnings = lintTestSource(`it("b", () => { expect.soft(1).toBe(-1e9); });`);
+  assert.ok(softWarnings.some((warning) => warning.code === "probe"));
+  assert.equal(lintBlocksPass(softWarnings), true);
+
+  const commentWarnings = lintTestSource(`it("c", () => { expect(x).toBe(-1e9) // probe: reveals x });`);
+  assert.ok(commentWarnings.some((warning) => warning.code === "probe"));
+  assert.equal(lintBlocksPass(commentWarnings), true);
 });
 
 test("summarize vitest JSON and junit", () => {
