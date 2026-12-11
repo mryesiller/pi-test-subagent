@@ -186,3 +186,68 @@ test("exploration is blocked until run_tests after the first write", async () =>
   await result({ toolName: "run_tests", isError: false, input: { file: "src.test.mjs" }, content: [] }, ctx);
   assert.equal(await call({ toolName: "edit", input: { path: "src.test.mjs" } }, ctx), undefined);
 });
+
+test("session-created test file can be overwritten with write; pre-existing test file cannot", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ext-"));
+  const file = path.join(root, "resolved.json");
+  fs.writeFileSync(file, JSON.stringify(config(root)));
+  process.env.PI_TEST_SUBAGENT_CONFIG = file;
+  const handlers = new Map<string, (...args: any[]) => any>();
+  extension({
+    registerTool() {},
+    on(event: string, handler: (...args: any[]) => any) {
+      handlers.set(event, handler);
+    },
+  } as any);
+  const ctx = { cwd: root, hasUI: false, ui: { notify() {}, setStatus() {} } };
+  const call = handlers.get("tool_call")!;
+  const result = handlers.get("tool_result")!;
+
+  // Created in this session: overwrite with write is allowed.
+  assert.equal(await call({ toolName: "write", input: { path: "fresh.test.mjs", content: "v1" } }, ctx), undefined);
+  fs.writeFileSync(path.join(root, "fresh.test.mjs"), "v1");
+  await result({ toolName: "write", isError: false, input: { path: "fresh.test.mjs" }, content: [] }, ctx);
+  assert.equal(await call({ toolName: "write", input: { path: "fresh.test.mjs", content: "v2" } }, ctx), undefined);
+
+  // Pre-existing on disk before session touched it: overwrite with write is blocked.
+  fs.writeFileSync(path.join(root, "existing.test.mjs"), "old");
+  const blocked = await call({ toolName: "write", input: { path: "existing.test.mjs", content: "new" } }, ctx);
+  assert.equal(blocked.block, true);
+  assert.match(blocked.reason, /already exists/);
+});
+
+test("reading own test file and failed edits do not hit maxStepsWithoutRun deadlock", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ext-"));
+  const file = path.join(root, "resolved.json");
+  fs.writeFileSync(file, JSON.stringify({ ...config(root), maxStepsWithoutRun: 1 }));
+  process.env.PI_TEST_SUBAGENT_CONFIG = file;
+  const handlers = new Map<string, (...args: any[]) => any>();
+  extension({
+    registerTool() {},
+    on(event: string, handler: (...args: any[]) => any) {
+      handlers.set(event, handler);
+    },
+  } as any);
+  const ctx = { cwd: root, hasUI: false, ui: { notify() {}, setStatus() {} } };
+  const call = handlers.get("tool_call")!;
+  const result = handlers.get("tool_result")!;
+
+  fs.writeFileSync(path.join(root, "src.ts"), "export const n = 1;\n");
+  fs.writeFileSync(path.join(root, "src.test.mjs"), "test('a', () => {});\n");
+  await call({ toolName: "write", input: { path: "src.test.mjs", content: "x" } }, ctx);
+  await result({ toolName: "write", isError: false, input: { path: "src.test.mjs" }, content: [] }, ctx);
+
+  // Failed edit increments then decrements stepsSinceRun, so it does not consume budget.
+  assert.equal(await call({ toolName: "edit", input: { path: "src.test.mjs" } }, ctx), undefined);
+  await result({ toolName: "edit", isError: true, input: { path: "src.test.mjs" }, content: [] }, ctx);
+
+  // Reading own test file is always exempt, even repeatedly.
+  assert.equal(await call({ toolName: "read", input: { path: "src.test.mjs" } }, ctx), undefined);
+  assert.equal(await call({ toolName: "read", input: { path: "src.test.mjs" } }, ctx), undefined);
+
+  // Source file read uses the 1 remaining slot, then the second source read is blocked.
+  assert.equal(await call({ toolName: "read", input: { path: "src.ts" } }, ctx), undefined);
+  const blocked = await call({ toolName: "read", input: { path: "src.ts" } }, ctx);
+  assert.equal(blocked.block, true);
+  assert.match(blocked.reason, /run_tests/);
+});

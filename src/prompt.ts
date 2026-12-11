@@ -20,7 +20,7 @@ export function buildAppend(config: ResolvedConfig): string {
   if (config.model?.maxTokens) {
     lines.push(`- Output limit: ${config.model.maxTokens} tokens. Write a short skeleton first, then append cases with edit. A response that hits the limit is truncated and does not count as a written file.`);
   }
-  lines.push(`- After the first write, call run_tests before more than ${config.maxStepsWithoutRun} further reads or edits. The extension blocks the extra calls.`);
+  lines.push(`- After the first write, call run_tests before more than ${config.maxStepsWithoutRun} further reads or edits. The extension blocks the extra calls. Reading your own test file or rewriting a test file you created in this run with write (if edit fails to match) is allowed; pre-existing test files remain edit-only.`);
   lines.push("- Run tests only with run_tests. A filtered run does not verify the file.");
   lines.push("- If the source looks buggy or quirky, do not encode the bug as the expected value. Skip that case (it.skip, test.skip, or pytest.mark.skip) and add a BUG? comment so a human can review it.");
   lines.push("- Cover every entry of an enum, lookup table, switch, or named variant with at least one assertion. Example: a gate type must assert AND, OR, XOR, XNOR, NAND, and NOR, not only one of them.");

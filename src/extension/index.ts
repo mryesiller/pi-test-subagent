@@ -248,8 +248,10 @@ export default function piTestSubagent(pi: ExtensionAPI) {
       const abs = path.resolve(ctx.cwd, String(raw));
       const exists = fs.existsSync(abs);
       const rel = relToCwd(ctx.cwd, raw);
-      if (rel) existedBefore.set(rel, exists);
-      const decision = checkWrite(ctx.cwd, event.toolName, raw, exists, policy);
+      if (rel && !existedBefore.has(rel)) existedBefore.set(rel, exists);
+      const sessionCreated = event.toolName === "write" && rel !== null && actions.get(rel) === "created";
+      const effectivePolicy = sessionCreated ? { ...policy, allowOverwrite: true } : policy;
+      const decision = checkWrite(ctx.cwd, event.toolName, raw, exists, effectivePolicy);
       if (!decision.ok) {
         violations.push({ tool: event.toolName, path: String(raw), reason: decision.reason ?? "blocked" });
         if (ctx.hasUI) ctx.ui.notify(decision.reason ?? "blocked", "warning");
@@ -264,22 +266,26 @@ export default function piTestSubagent(pi: ExtensionAPI) {
       }
     }
     if (wroteTest && EXPLORATION.has(event.toolName)) {
-      if (stepsSinceRun >= config.maxStepsWithoutRun) {
-        const pending = [...tracker.edits.keys()].filter((file) => {
-          const run = tracker.runs.get(file);
-          const editSeq = tracker.edits.get(file) ?? 0;
-          return !run || run.seq < editSeq;
-        });
-        const target = pending[0] ?? "the test file";
-        const reason =
-          `BLOCKED: call run_tests on ${target} before more reading or rewriting. ` +
-          `Write a short skeleton, run_tests, then append with edit. ` +
-          `(${stepsSinceRun} steps since the last full run_tests, limit ${config.maxStepsWithoutRun})`;
-        violations.push({ tool: event.toolName, path: pathOf(event.input), reason });
-        persist();
-        return { block: true, reason };
+      const targetRel = event.toolName === "read" ? relToCwd(ctx.cwd, pathOf(event.input)) : null;
+      const readingOwnTest = targetRel !== null && (actions.has(targetRel) || tracker.edits.has(targetRel));
+      if (!readingOwnTest) {
+        if (stepsSinceRun >= config.maxStepsWithoutRun) {
+          const pending = [...tracker.edits.keys()].filter((file) => {
+            const run = tracker.runs.get(file);
+            const editSeq = tracker.edits.get(file) ?? 0;
+            return !run || run.seq < editSeq;
+          });
+          const target = pending[0] ?? "the test file";
+          const reason =
+            `BLOCKED: call run_tests on ${target} before more reading or rewriting. ` +
+            `Write a short skeleton, run_tests, then append with edit. ` +
+            `(${stepsSinceRun} steps since the last full run_tests, limit ${config.maxStepsWithoutRun})`;
+          violations.push({ tool: event.toolName, path: pathOf(event.input), reason });
+          persist();
+          return { block: true, reason };
+        }
+        stepsSinceRun += 1;
       }
-      stepsSinceRun += 1;
     }
     persist();
     return undefined;
@@ -290,6 +296,9 @@ export default function piTestSubagent(pi: ExtensionAPI) {
       const content = Array.isArray(event.content) ? event.content : [];
       const text = content.map((part) => (part.type === "text" ? part.text : "")).join("\n").slice(0, 600);
       diagnostics.lastToolError = `${event.toolName}: ${text || "tool failed"}`;
+    }
+    if ((event.toolName === "write" || event.toolName === "edit") && event.isError && stepsSinceRun > 0) {
+      stepsSinceRun -= 1;
     }
     if ((event.toolName === "write" || event.toolName === "edit") && !event.isError) {
       const rel = relToCwd(ctx.cwd, pathOf(event.input));

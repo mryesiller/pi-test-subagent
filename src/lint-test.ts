@@ -1,6 +1,6 @@
 import type { LintWarning } from "./types.js";
 
-const BLOCKING: ReadonlySet<LintWarning["code"]> = new Set(["only", "snapshot", "tautology", "no-assert"]);
+const BLOCKING: ReadonlySet<LintWarning["code"]> = new Set(["only", "snapshot", "tautology", "no-assert", "probe"]);
 
 /** Static checks a weak model cannot be trusted to obey. These do not prove an expected value is independent. */
 export function lintTestSource(source: string): LintWarning[] {
@@ -25,6 +25,12 @@ export function lintTestSource(source: string): LintWarning[] {
   const weak = source.match(/\.toBe(?:Defined|Truthy|Falsy|Undefined)\(\)/g)?.length ?? 0;
   if (expects > 0 && weak * 2 >= expects) {
     warnings.push({ code: "weak", message: "many weak assertions (toBeDefined/toBeTruthy/toBeFalsy). Use concrete expected values." });
+  }
+  if (/\bexpect\.soft\s*\(|\/\/\s*probe\b/i.test(source)) {
+    warnings.push({
+      code: "probe",
+      message: "Probe/soft assertion detected. Derive expected values from the spec or hand calculation instead of probing outputs.",
+    });
   }
   return warnings;
 }
